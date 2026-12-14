@@ -84,6 +84,7 @@ class VPDConfig(SchemaClass):
     importance_coeff: float = 1e-3  # Sparsity pressure on causal importances
     coeff_stoch: float = 1.0        # Stochastic-mask reconstruction
     coeff_ppgd: float = 1.0         # Adversarial (persistent-PGD) reconstruction
+    normalize_recon: bool = False   # Divide recon MSE by Var(target_logits) for logit-scale invariance
 
     # Importance minimality (L_p with linear p-anneal + frequency term)
     p_start: float = 2.0
@@ -116,9 +117,10 @@ class VPDConfig(SchemaClass):
 
     def get_config_id(self) -> str:
         """Short ID for this config based on key params."""
+        norm_tag = "_norm" if self.normalize_recon else ""
         return (
             f"vpd_c{self.n_components}_s{self.steps}"
-            f"_i{self.importance_coeff:.0e}_adv{self.coeff_ppgd:g}"
+            f"_i{self.importance_coeff:.0e}_adv{self.coeff_ppgd:g}{norm_tag}"
         )
 
 

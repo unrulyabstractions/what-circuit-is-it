@@ -129,3 +129,28 @@ Running log of output verification. Every entry: WHAT, HOW verified, RESULT
 - **VPD recovery (`runs/lw_scenarioA_fixed/vpd_recovery/{vpd,spd_ablation,vpd_imp01}/recovery.json`, `runs/lw_scenarioB_fixed/vpd_recovery/vpd/recovery.json`)**:
   - At default `--imp 3e-3`: adversarial gap replicates (`recon_mse/pgd`: `0.0066–0.0101` VPD vs `0.168–4.622` SPD ablation; ScenB VPD `0.0071–0.0112`), but because fixed unbounded logits have ~36× larger MSE scale than old `tanh`-clamped logits, `l0/total` remains `21.7–23.4 / 24`.
   - At scale-matched `--imp 0.1` (`vpd_imp01`): sparsity and per-input case analysis return (`l0/total = 10.2–12.1 / 24`, `(0,0)` bias-only L1 in 3/3 seeds, per-input patterns `#34, #41, #20, #6`, union mask still full `[[1,1,1],[1,1,1]]` in 3/3 seeds, `recon_mse/pgd = 0.79–1.00`). RESULT: VERIFIED.
+
+## 2026-12-14 — Scaling Upgrades, 414-MLP Sweeps, Scale-Invariant VPD & Highlighted PDFs
+
+- **Scaling infrastructure added**:
+  1. `src/circuit/scalable_search.py`: `count_layer_edge_configs` (exact O(`n_in`) inclusion-exclusion), `count_edge_variants`, `decode_pattern_index`, `pattern_idx_to_circuit`, `screen_node_patterns_fast` (pure-tensor chunked bitmask screener: 65,534 patterns in ~28 ms, 65,024 in ~20 ms), `prune_edges_greedy_acdc` (multi-restart attribution-guided backward edge pruning).
+  2. `src/circuit/batched_eval.py`: Automatic fallback to `prune_edges_greedy_acdc` when edge count exceeds `max_exhaustive_edges` (default `10000`).
+  3. `src/experiment_config.py`, `src/training/train_loop.py`, `src/training/orchestrator.py`, `src/trial/gate_analysis.py`, `main.py`: Added `l1_lambda` to `TrainParams`, `max_exhaustive_edges` to `FaithfulnessConfig`, and CLI flags `--width`, `--depth`, `--gates`, `--activation`, `--num-runs`, `--l1-lambda`, `--epochs`, `--lr`, `--max-exhaustive-edges`.
+  4. `src/spd/types.py`, `src/spd/vpd_core.py`, `scripts/vpd_recovery.py`: Added `--normalize-recon` (dividing `loss_stoch`/`loss_ppgd` by `Var(target_logits)`, reporting `recon_nmse/*`), `--model-path`, and O(`depth`) bitmask pattern matching for large MLPs.
+  5. `scripts/run_scaled_study.py` & `scripts/generate_paper_figures.py`: Reproducible drivers for all 5 scaled experimental suites and all 6 publication 300-DPI figures.
+- **Tests (`pytest tests/ -q`)**: Added `tests/test_scalable_search.py` (12 new tests covering exact inclusion-exclusion, bit-for-bit tensor screener equivalence, 65k-pattern speed `< 3s`, greedy ACDC pruning on `2->4->4->1`, and scale-invariant VPD under 9× raw MSE scaling). **122 passed, 0 failed**. RESULT: VERIFIED.
+- **414-MLP Scaled Study (`runs/scaled_study/*.json`)**:
+  - `multiseed.json` (40 trials): Scenario A (`20/20` conv) mean `3.80` (range `0–9`, `85% >= 2`), all `3.80/3.80` SND & distinct scaled contrib classes; Scenario B (`19/20` conv) mean `7.16` (range `3–14`, `100% >= 3`), all `7.16/7.16` SND & distinct. Counterfactual `asym+edge` gives `nec != suff` in `17/20` (A) and `16/19` (B) seeds.
+  - `width_depth.json` (84 trials): Exponential scaling up to `38,160 / 65,534 (58.2%)` on `2->16->1` (screened in 28 ms), `11,008 / 65,024 (16.9%)` on `2->8->8->1` (20 ms), `2,208 / 29,790 (7.4%)` on `2->5->5->5->1` (12 ms); `24/24` sampled sparsest masks SND & pairwise contribution-inequivalent; Scenario A & B merge at `w >= 6–8`.
+  - `activations_l1.json` (130 trials): `tanh`/`leaky_relu`/`sigmoid` have `0.00` inert units and `SND ~= classes`; `relu` drops `20.3` raw strict-perfect masks to `0.0` SND at `w=4, sigma=0.001`; L1 penalty (`2e-3, 5e-3`) on `2->4->4->1 tanh` freezes raw masks at `15.0 = 2^4 - 1` across `5/5` seeds while cutting true `ScaledContributionEquiv` classes `3.1×` (`13.8 -> 4.4`).
+  - `gates3.json` (80 trials): `MAJORITY-3` (`47.8/90.4` at `w=4`; `691.6/1,266.6` at `w=6`) and `PARITY-3` (`19.4/12.6` at `w=4`; `494.4/311.4` at `w=6`, `23.4–24.0/24` classes).
+  - `multigate.json` (80 trials): `XOR+MAJORITY` (`sigma=0.2`) decouples from `J=0.504 (0/5 disjoint)` at `w=4` to `J=0.029 (4/5 disjoint)` at `w=6`. RESULT: VERIFIED.
+- **Scale-Invariant VPD (`--normalize-recon --imp 3e-3`, 21 runs across 7 configs × 3 seeds)**:
+  - Scen A `2->3->3->1` (`Var=41.62`): VPD `PGD NMSE=0.0320`, `L0=12.6/24` vs SPD `0.4819` (**15.0×** gap).
+  - Scen B `2->3->3->1` (`Var=16.82`): VPD `PGD NMSE=0.0302`, `L0=11.6/24` (scale-invariant).
+  - Scaled XOR `2->4->4->1` (`Var=68.06`, `C=12`): VPD `0.0632`, `L0=18.2/36` vs SPD `1.2010` (**19.0×** gap).
+  - `PARITY-3` `3->4->4->1` (`Var=40.30`, `C=12`): VPD `0.0511`, `L0=17.7/36` vs SPD `0.4656` (**9.1×** gap).
+  - Union hidden mask = full network in 100% of runs while per-input masks remain sparse. RESULT: VERIFIED.
+- **Highlighted Old vs. New PDFs, Markdowns & 300-DPI Figures (`paper/`)**:
+  - `paper/figures_old/` (5 original figures) & `paper/figures_new/` (6 new 300-DPI figures, all visually inspected & polished).
+  - `paper/old_which_circuit_paper.{pdf,md}` (4 pp.), `paper/old_lesswrong_sequence.{pdf,md}` (3 pp.), `paper/new_which_circuit_paper.{pdf,md}` (9 pp.), `paper/new_lesswrong_sequence.{pdf,md}` (5 pp.). All four PDFs compiled cleanly with `lualatex` (**0 errors, 0 warnings, 0 overfull hboxes**) and visually verified via rendered PNGs. RESULT: VERIFIED.

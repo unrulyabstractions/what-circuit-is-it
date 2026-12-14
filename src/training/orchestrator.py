@@ -64,6 +64,8 @@ def train_model(
         epochs=train_params.epochs,
         val_frequency=train_params.val_frequency,
         logger=logger,
+        record_training=record_training,
+        l1_lambda=getattr(train_params, "l1_lambda", -1.0),
     )
 
     val_acc = calculate_match_rate(

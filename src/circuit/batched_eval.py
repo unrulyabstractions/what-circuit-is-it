@@ -851,6 +851,7 @@ def batch_evaluate_edge_variants(
     min_edge_variations: int = 1,
     max_edge_variations: int = 1,
     allow_bias_only: bool = False,
+    max_exhaustive_edges: int = 10000,
 ) -> list[tuple[int, list[EdgeVariantResult], EdgeVariantStats]]:
     """
     For each node pattern, enumerate edge variants and find the top N.
@@ -877,14 +878,33 @@ def batch_evaluate_edge_variants(
     """
     device = eval_device if eval_device is not None else model.device
 
+    from src.circuit.scalable_search import count_edge_variants, prune_edges_greedy_acdc
+
     # Collect all edge variants with their source indices
     all_variants = []  # List of (orig_idx, variant_idx_in_orig, circuit)
     variant_ranges = []  # (start, end) for each original circuit
 
     for orig_idx, base_circuit in enumerate(base_circuits):
-        edge_variants = enumerate_edge_variants(
-            base_circuit, allow_bias_only=allow_bias_only
+        n_possible = count_edge_variants(
+            base_circuit.node_masks, allow_bias_only=allow_bias_only
         )
+        if n_possible <= max_exhaustive_edges:
+            edge_variants = enumerate_edge_variants(
+                base_circuit, allow_bias_only=allow_bias_only
+            )
+        else:
+            # Too many combinations for Cartesian enumeration (e.g. w>=4, d>=2 dense mask):
+            # fall back to attribution-guided multi-restart greedy backward edge pruning.
+            edge_variants = prune_edges_greedy_acdc(
+                model=model,
+                base_circuit=base_circuit,
+                x_canonical=x[: min(len(x), 64)],
+                y_canonical=y_target[: min(len(y_target), 64)],
+                gate_idx=gate_idx,
+                allow_bias_only=allow_bias_only,
+                n_restarts=max(8, max_edge_variations * 3),
+                seed=orig_idx,
+            )
         start = len(all_variants)
         for var_idx, variant in enumerate(edge_variants):
             all_variants.append((orig_idx, var_idx, variant))

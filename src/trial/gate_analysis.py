@@ -193,6 +193,7 @@ def analyze_gate(
         min_edge_variations=setup.faithfulness_config.min_edge_variations_per_subcircuit,
         max_edge_variations=setup.faithfulness_config.max_edge_variations_per_subcircuit,
         allow_bias_only=getattr(setup.faithfulness_config, "allow_bias_only_edges", False),
+        max_exhaustive_edges=getattr(setup.faithfulness_config, "max_exhaustive_edges", 10000),
     )
 
     # Build flat subcircuit indices using make_subcircuit_idx(node_mask_idx, edge_variant_rank)

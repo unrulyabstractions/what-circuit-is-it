@@ -143,6 +143,7 @@ def hidden_jaccard(a: list[np.ndarray], b: list[np.ndarray]) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", required=True, help="Run dir (e.g. runs/lw_scenarioA)")
+    parser.add_argument("--model-path", default=None, help="Optional explicit model.pt path")
     parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--imp", type=float, default=3e-3)
@@ -150,21 +151,30 @@ def main() -> None:
     parser.add_argument("--n-components", type=int, default=8)
     parser.add_argument("--ci-thresh", type=float, default=0.3)
     parser.add_argument("--noise", type=float, default=0.2, help="decomposition input noise")
+    parser.add_argument("--normalize-recon", action="store_true", help="Normalize recon MSE by Var(target_logits)")
     parser.add_argument("--tag", default=None, help="output subfolder tag")
     args = parser.parse_args()
 
-    model_paths = sorted(glob.glob(f"{args.run}/trials/*/all_gates/model.pt"))
-    assert model_paths, f"no trial models under {args.run}"
-    model_path = model_paths[0]
+    if args.model_path:
+        model_path = args.model_path
+    else:
+        model_paths = sorted(glob.glob(f"{args.run}/trials/*/all_gates/model.pt"))
+        assert model_paths, f"no trial models under {args.run}"
+        model_path = model_paths[0]
     model = MLP.load_from_file(model_path)
     print(f"model: {model_path} sizes={model.layer_sizes} act={model.activation}")
 
     width = model.layer_sizes[1]
     depth = len(model.layer_sizes) - 2
-    circuits, _ = precompute_circuits_for_architecture(
-        width=width, depth=depth, input_size=model.input_size
-    )
-    print(f"enumerated {len(circuits)} node patterns")
+    total_proper = ((1 << width) - 1) ** depth - 1
+    if total_proper <= 1000:
+        circuits, _ = precompute_circuits_for_architecture(
+            width=width, depth=depth, input_size=model.input_size
+        )
+        print(f"enumerated {len(circuits)} node patterns")
+    else:
+        circuits = []
+        print(f"skipping full circuit object enumeration ({total_proper} proper patterns; direct bitmask matching)")
 
     corners = canonical_inputs(model.input_size)
     torch.manual_seed(0)
@@ -183,6 +193,7 @@ def main() -> None:
             importance_coeff=args.imp,
             coeff_ppgd=args.ppgd,
             n_components=args.n_components,
+            normalize_recon=args.normalize_recon,
             log_every=max(args.steps // 3, 1),
         )
         print(f"\n=== seed {seed} ({cfg.get_config_id()}) ===")
@@ -190,41 +201,62 @@ def main() -> None:
         node_masks, edge_masks, imp, per_input = recover_masks(dec, model, args.ci_thresh)
 
         def match_pattern(hidden_masks: list[list[int]]) -> int | None:
-            for i, c in enumerate(circuits):
-                if all(
-                    np.array_equal(np.asarray(m).astype(int), np.asarray(n).astype(int))
-                    for m, n in zip(c.node_masks[1:-1], hidden_masks)
-                ):
-                    return i
-            return None
+            if circuits:
+                for i, c in enumerate(circuits):
+                    if all(
+                        np.array_equal(np.asarray(m).astype(int), np.asarray(n).astype(int))
+                        for m, n in zip(c.node_masks[1:-1], hidden_masks)
+                    ):
+                        return i
+                return None
+            # Direct O(depth) bitmask index encoding for large MLPs
+            base = (1 << width) - 1
+            idx_val = 0
+            all_ones = True
+            for hm in hidden_masks:
+                bits = sum(int(b) << j for j, b in enumerate(hm))
+                if bits == 0:
+                    return None
+                if bits != base:
+                    all_ones = False
+                idx_val = idx_val * base + (bits - 1)
+            return None if all_ones else idx_val
 
         for p in per_input:
             p["node_pattern"] = match_pattern(p["hidden_masks"])
 
-        scored = sorted(
-            ((i, hidden_jaccard(node_masks, c.node_masks)) for i, c in enumerate(circuits)),
-            key=lambda t: -t[1],
-        )
-        exact = [i for i, j in scored if j == 1.0]
-        # exact requires identical hidden masks, not just Jaccard 1.0 on actives
-        exact = [
-            i
-            for i in exact
-            if all(
-                np.array_equal(np.asarray(m).astype(int), np.asarray(n).astype(int))
-                for m, n in zip(circuits[i].node_masks[1:-1], node_masks[1:-1])
+        if circuits:
+            scored = sorted(
+                ((i, hidden_jaccard(node_masks, c.node_masks)) for i, c in enumerate(circuits)),
+                key=lambda t: -t[1],
             )
-        ]
+            exact = [i for i, j in scored if j == 1.0]
+            exact = [
+                i
+                for i in exact
+                if all(
+                    np.array_equal(np.asarray(m).astype(int), np.asarray(n).astype(int))
+                    for m, n in zip(circuits[i].node_masks[1:-1], node_masks[1:-1])
+                )
+            ]
+            exact_idx = exact[0] if exact else None
+            top5 = [(i, round(j, 3)) for i, j in scored[:5]]
+            j34 = round(dict(scored)[34], 3) if len(circuits) > 34 else None
+            j44 = round(dict(scored)[44], 3) if len(circuits) > 44 else None
+        else:
+            exact_idx = match_pattern([m.tolist() for m in node_masks[1:-1]])
+            top5, j34, j44 = [], None, None
+
         result = {
             "seed": seed,
             "config_id": cfg.get_config_id(),
             "recovered_hidden_masks": [m.tolist() for m in node_masks[1:-1]],
             "recovered_edge_masks": [e.tolist() for e in edge_masks],
-            "exact_node_pattern": exact[0] if exact else None,
+            "exact_node_pattern": exact_idx,
             "per_input": per_input,
-            "top5_jaccard": [(i, round(j, 3)) for i, j in scored[:5]],
-            "jaccard_vs_34": round(dict(scored)[34], 3) if len(circuits) > 34 else None,
-            "jaccard_vs_44": round(dict(scored)[44], 3) if len(circuits) > 44 else None,
+            "top5_jaccard": top5,
+            "jaccard_vs_34": j34,
+            "jaccard_vs_44": j44,
             "eval_metrics": {k: round(v, 6) for k, v in dec.eval_metrics.items()},
             "importance_matrix": np.round(imp, 3).tolist(),
         }

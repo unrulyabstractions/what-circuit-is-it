@@ -29,6 +29,7 @@ def train_mlp(
     early_stopping_steps: int = 10,
     logger=None,
     record_training: bool = True,
+    l1_lambda: float = -1.0,
 ) -> TrainingRecord:
     """Train an MLP model using fast in-memory tensor batching.
 
@@ -84,7 +85,7 @@ def train_mlp(
                     )
                 )
 
-            loss = calculate_loss(model, logits, targets)
+            loss = calculate_loss(model, logits, targets, l1_lambda=l1_lambda)
             loss.backward()
             optimizer.step()
 

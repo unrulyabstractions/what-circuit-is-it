@@ -521,6 +521,14 @@ def decompose_mlp_vpd(
     ppgd = PersistentPGD(wrappers, cfg.batch_size, dev, cfg)
 
     n = x.shape[0]
+    # Optional target logit variance normalization for logit-scale-invariant sparsity
+    recon_scale = 1.0
+    if getattr(cfg, "normalize_recon", False):
+        with torch.no_grad():
+            y_ref = cm(x, cache_type="input").output
+            recon_scale = float(y_ref.var(unbiased=False).clamp(min=1e-6).item())
+            cm.clear_masks()
+
     for step in range(cfg.steps):
         main_lr = cosine_lr(step, cfg.steps, cfg.learning_rate, cfg.lr_final_frac)
         ppgd_lr = cosine_lr(
@@ -545,8 +553,8 @@ def decompose_mlp_vpd(
             cfg.imp_eps,
             cfg.imp_beta,
         )
-        loss_stoch = stochastic_recon_loss(cm, batch, target_logits, ci_lower)
-        loss_ppgd = ppgd.recon_loss(cm, batch, target_logits, ci_lower)
+        loss_stoch = stochastic_recon_loss(cm, batch, target_logits, ci_lower) / recon_scale
+        loss_ppgd = ppgd.recon_loss(cm, batch, target_logits, ci_lower) / recon_scale
 
         total = (
             cfg.coeff_faith * loss_faith
@@ -592,8 +600,10 @@ def run_vpd_eval(cm: VPDComponentModel, x: Tensor, cfg: "VPDConfig") -> dict[str
     with torch.no_grad():
         out = cm(x, cache_type="input")
         target_logits = out.output
+        target_var = float(target_logits.var(unbiased=False).clamp(min=1e-6).item())
         ci_lower, _ci_upper, _ = cm.ci_fn(out.cache)
 
+        metrics["target_logit_var"] = target_var
         metrics["faithfulness_loss"] = faithfulness_loss(wrappers).item()
         for name, ci in ci_lower.items():
             metrics[f"l0/{name}"] = (ci > cfg.ci_alive_threshold).float().sum(-1).mean().item()
@@ -613,7 +623,9 @@ def run_vpd_eval(cm: VPDComponentModel, x: Tensor, cfg: "VPDConfig") -> dict[str
         }
         for name, (masks, delta_masks) in strategies.items():
             pred = cm.masked_forward(x, masks, delta_masks)
-            metrics[f"recon_mse/{name}"] = recon_mse(pred, target_logits).item()
+            mse_val = recon_mse(pred, target_logits).item()
+            metrics[f"recon_mse/{name}"] = mse_val
+            metrics[f"recon_nmse/{name}"] = mse_val / target_var
 
     # Adversarial eval: sign-SGD PGD over one shared source per module.
     sources = {
@@ -639,7 +651,9 @@ def run_vpd_eval(cm: VPDComponentModel, x: Tensor, cfg: "VPDConfig") -> dict[str
                 for name, g in zip(sources, grads, strict=True):
                     sources[name].add_(cfg.pgd_eval_step_size * g.sign())
                     sources[name].clamp_(0.0, 1.0)
-        metrics["recon_mse/pgd"] = pgd_loss().item()
+        pgd_mse = pgd_loss().item()
+        metrics["recon_mse/pgd"] = pgd_mse
+        metrics["recon_nmse/pgd"] = pgd_mse / target_var
 
     cm.clear_masks()
     return metrics

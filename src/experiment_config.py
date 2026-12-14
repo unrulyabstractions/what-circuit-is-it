@@ -143,6 +143,7 @@ class TrainParams(SchemaClass):
     batch_size: int = field(default_factory=lambda: get_default_train_n_samples() // 8)
     epochs: int = 2000
     val_frequency: int = 20
+    l1_lambda: float = -1.0
 
 
 @dataclass
@@ -176,6 +177,7 @@ class FaithfulnessConfig(SchemaClass):
     allow_bias_only_edges: bool = False  # Allow zero-indegree hidden neurons in edge enumeration
     zero_disconnected_biases: bool = False  # Zero hidden bias when all incoming edges are cut
     store_raw_samples: bool = True  # Store per-sample activation arrays for visualization
+    max_exhaustive_edges: int = 10000  # Fallback to greedy ACDC pruning above this count
 
     def __post_init__(self):
         super().__post_init__()

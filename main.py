@@ -159,6 +159,62 @@ def get_args() -> Any:
         action="store_true",
         help="Zero biases of hidden neurons whose incoming edges are all masked out",
     )
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=None,
+        help="Hidden layer width (default: 3)",
+    )
+    parser.add_argument(
+        "--depth",
+        type=int,
+        default=None,
+        help="Number of hidden layers (default: 2)",
+    )
+    parser.add_argument(
+        "--gates",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Target logic gates (e.g. XOR, PARITY, MAJORITY, XOR AND)",
+    )
+    parser.add_argument(
+        "--activation",
+        type=str,
+        default=None,
+        choices=["tanh", "relu", "leaky_relu", "sigmoid"],
+        help="Hidden layer activation function (default: tanh)",
+    )
+    parser.add_argument(
+        "--num-runs",
+        type=int,
+        default=None,
+        help="Number of random seeds/runs (default: 1)",
+    )
+    parser.add_argument(
+        "--l1-lambda",
+        type=float,
+        default=None,
+        help="Optional L1 weight regularization penalty during training",
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="Maximum training epochs (default: 2000)",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=None,
+        help="Learning rate (default: 0.01)",
+    )
+    parser.add_argument(
+        "--max-exhaustive-edges",
+        type=int,
+        default=10000,
+        help="Fall back to greedy ACDC edge pruning above this edge-variant count",
+    )
     args = parser.parse_args()
 
     # args.spd_only should turn on args.spd
@@ -351,6 +407,29 @@ def run_single_experiment(args: Any, output_dir: Path) -> None:
     cfg.base_trial.faithfulness_config.allow_bias_only_edges = args.allow_bias_only_edges
     cfg.base_trial.faithfulness_config.zero_disconnected_biases = args.zero_disconnected_biases
     cfg.base_trial.faithfulness_config.store_raw_samples = (args.viz > 0)
+    cfg.base_trial.faithfulness_config.max_exhaustive_edges = args.max_exhaustive_edges
+
+    # Optional scaling CLI overrides
+    if args.width is not None:
+        cfg.base_trial.model_params.width = args.width
+    if args.depth is not None:
+        cfg.base_trial.model_params.depth = args.depth
+    if args.gates is not None:
+        cfg.target_logic_gates = list(args.gates)
+        cfg.base_trial.model_params.logic_gates = list(args.gates)
+        cfg.num_gates_per_run = [len(args.gates)]
+    if args.activation is not None:
+        cfg.activations = [args.activation]
+        cfg.base_trial.model_params.activation = args.activation
+    if args.num_runs is not None:
+        cfg.num_runs = args.num_runs
+    if args.l1_lambda is not None:
+        cfg.base_trial.train_params.l1_lambda = args.l1_lambda
+    if args.epochs is not None:
+        cfg.base_trial.train_params.epochs = args.epochs
+    if args.lr is not None:
+        cfg.learning_rates = [args.lr]
+        cfg.base_trial.train_params.learning_rate = args.lr
 
     # Override training noise (Scenario A: 0.2, Scenario B: 0.001)
     if args.train_noise is not None:
