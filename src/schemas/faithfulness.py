@@ -159,13 +159,26 @@ class CounterfactualMetrics(SchemaClass):
         default_factory=list
     )  # Noise out-circuit
 
-    # Aggregate Scores (2x2 Matrix)
+    # Aggregate Scores (2x2 Matrix, bit-level)
     mean_sufficiency: float = 0.0  # Denoise in-circuit: recovery
     mean_completeness: float = 0.0  # Denoise out-circuit: 1 - recovery
     mean_necessity: float = 0.0  # Noise in-circuit: disruption
     mean_independence: float = 0.0  # Noise out-circuit: 1 - disruption
 
-    # Overall
+    # Aggregate Scores (2x2 Matrix, continuous clamped logit recovery/disruption)
+    logit_sufficiency: float = 0.0
+    logit_completeness: float = 0.0
+    logit_necessity: float = 0.0
+    logit_independence: float = 0.0
+    overall_counterfactual_logit: float = 0.0
+
+    # Metadata & availability-aware component tracking (None when patch set is empty)
+    patching_mode: str = "edge"
+    pair_mode: str = "asymmetric"
+    component_scores: dict[str, float | None] = field(default_factory=dict)
+    n_components_averaged: int = 0
+
+    # Overall (availability-aware mean over non-empty patch components)
     overall_counterfactual: float = 0.0
 
 

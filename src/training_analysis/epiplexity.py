@@ -60,20 +60,21 @@ def phase2_evaluate_final(
     x = x.to(device)
     y = y.to(device)
 
-    # Use sum reduction for total bits per batch
-    loss_fn = nn.BCEWithLogitsLoss(reduction="sum")
+    # Single forward pass over x: BCEWithLogitsLoss(reduction="sum") is additive over samples,
+    # so summing per-sample losses on each historical batch is mathematically identical
+    # to re-running the model on every step (and ~50x faster).
+    with torch.inference_mode():
+        all_logits = model(x)
+        per_sample_loss = nn.functional.binary_cross_entropy_with_logits(
+            all_logits, y, reduction="none"
+        )
+        if per_sample_loss.ndim > 1:
+            per_sample_loss = per_sample_loss.sum(dim=-1)  # [N]
+        per_sample_loss_np = per_sample_loss.cpu().numpy()
 
-    with torch.no_grad():
-        for record in training_record.step_records:
-            # Get the same batch that was used during training
-            batch_indices = record.batch_indices
-            x_batch = x[batch_indices]
-            y_batch = y[batch_indices]
-
-            # Compute loss with final model
-            logits = model(x_batch)
-            loss_nats = loss_fn(logits, y_batch)
-            record.loss_final_bits = loss_nats.item() * NATS_TO_BITS
+    for record in training_record.step_records:
+        loss_nats = float(per_sample_loss_np[record.batch_indices].sum())
+        record.loss_final_bits = loss_nats * NATS_TO_BITS
 
     return training_record
 

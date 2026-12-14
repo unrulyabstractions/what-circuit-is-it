@@ -81,11 +81,12 @@ def compute_observational_metrics(observational: "ObservationalMetrics") -> dict
         "overall_score": 0.91
     }
     """
-    # Noise perturbation metrics
+    # Noise perturbation metrics (prefer stored aggregate n_samples when raw samples are omitted)
     noise = observational.noise
     noise_samples = noise.samples if noise else []
+    noise_n = noise.n_samples if (noise and noise.n_samples) else len(noise_samples)
     noise_metrics = {
-        "n_samples": len(noise_samples) if noise_samples else 0,
+        "n_samples": noise_n,
         "gate_accuracy": noise.gate_accuracy if noise else 0,
         "subcircuit_accuracy": noise.subcircuit_accuracy if noise else 0,
         "agreement_bit": noise.similarity.bit if noise else 0,
@@ -93,26 +94,36 @@ def compute_observational_metrics(observational: "ObservationalMetrics") -> dict
         "mse_mean": 1.0 - noise.similarity.logit if noise else 0,
     }
 
-    # Group OOD samples by type
+    # OOD per-type metrics: use precomputed aggregates if raw sample list is empty
     ood = observational.ood
     ood_samples = ood.samples if ood else []
-    ood_by_type: dict[str, list] = {}
-    for sample in ood_samples:
-        st = getattr(sample, "sample_type", "multiply_positive")
-        ood_by_type.setdefault(st, []).append(sample)
+    if ood_samples:
+        ood_by_type: dict[str, list] = {}
+        for sample in ood_samples:
+            st = getattr(sample, "sample_type", "multiply_positive")
+            ood_by_type.setdefault(st, []).append(sample)
 
-    # Compute per-type metrics
-    def compute_ood_metrics(samples):
-        n = len(samples)
-        agreement = sum(s.agreement_bit for s in samples) / n if n > 0 else 0.0
-        return {"n_samples": n, "agreement": agreement}
+        def compute_ood_metrics(samples):
+            n = len(samples)
+            agreement = sum(s.agreement_bit for s in samples) / n if n > 0 else 0.0
+            return {"n_samples": n, "agreement": agreement}
 
-    multiply_pos = compute_ood_metrics(ood_by_type.get("multiply_positive", []))
-    multiply_neg = compute_ood_metrics(ood_by_type.get("multiply_negative", []))
-    add_metrics = compute_ood_metrics(ood_by_type.get("add", []))
-    subtract_metrics = compute_ood_metrics(ood_by_type.get("subtract", []))
-    bimodal_order = compute_ood_metrics(ood_by_type.get("bimodal", []))
-    bimodal_inv = compute_ood_metrics(ood_by_type.get("bimodal_inv", []))
+        multiply_pos = compute_ood_metrics(ood_by_type.get("multiply_positive", []))
+        multiply_neg = compute_ood_metrics(ood_by_type.get("multiply_negative", []))
+        add_metrics = compute_ood_metrics(ood_by_type.get("add", []))
+        subtract_metrics = compute_ood_metrics(ood_by_type.get("subtract", []))
+        bimodal_order = compute_ood_metrics(ood_by_type.get("bimodal", []))
+        bimodal_inv = compute_ood_metrics(ood_by_type.get("bimodal_inv", []))
+    elif ood:
+        multiply_pos = {"n_samples": ood.multiply_positive_n_samples, "agreement": ood.multiply_positive_agreement}
+        multiply_neg = {"n_samples": ood.multiply_negative_n_samples, "agreement": ood.multiply_negative_agreement}
+        add_metrics = {"n_samples": ood.add_n_samples, "agreement": ood.add_agreement}
+        subtract_metrics = {"n_samples": ood.subtract_n_samples, "agreement": ood.subtract_agreement}
+        bimodal_order = {"n_samples": ood.bimodal_n_samples, "agreement": ood.bimodal_agreement}
+        bimodal_inv = {"n_samples": ood.bimodal_inv_n_samples, "agreement": ood.bimodal_inv_agreement}
+    else:
+        empty = {"n_samples": 0, "agreement": 0.0}
+        multiply_pos = multiply_neg = add_metrics = subtract_metrics = bimodal_order = bimodal_inv = empty
 
     ood_metrics = {
         "multiply": {
@@ -127,18 +138,18 @@ def compute_observational_metrics(observational: "ObservationalMetrics") -> dict
         },
     }
 
-    # Overall score: average of all agreements
-    agreements = [
-        noise_metrics["agreement_bit"],
-        multiply_pos["agreement"],
-        multiply_neg["agreement"],
-        add_metrics["agreement"],
-        subtract_metrics["agreement"],
-        bimodal_order["agreement"],
-        bimodal_inv["agreement"],
+    # Overall score: average of all agreements whose category has samples (preserving 0.0)
+    category_pairs = [
+        (noise_metrics["agreement_bit"], noise_metrics["n_samples"]),
+        (multiply_pos["agreement"], multiply_pos["n_samples"]),
+        (multiply_neg["agreement"], multiply_neg["n_samples"]),
+        (add_metrics["agreement"], add_metrics["n_samples"]),
+        (subtract_metrics["agreement"], subtract_metrics["n_samples"]),
+        (bimodal_order["agreement"], bimodal_order["n_samples"]),
+        (bimodal_inv["agreement"], bimodal_inv["n_samples"]),
     ]
-    n_valid = sum(1 for a in agreements if a > 0)
-    overall = sum(agreements) / n_valid if n_valid > 0 else 0.0
+    valid_agreements = [ag for ag, n in category_pairs if n > 0]
+    overall = sum(valid_agreements) / len(valid_agreements) if valid_agreements else 0.0
 
     return {
         "noise_perturbations": noise_metrics,
@@ -239,23 +250,48 @@ def compute_counterfactual_metrics(faithfulness: "FaithfulnessMetrics") -> dict:
     n_denoising = (len(cf.sufficiency_effects) + len(cf.completeness_effects)) if cf else 0
     n_noising = (len(cf.necessity_effects) + len(cf.independence_effects)) if cf else 0
 
-    # Overall: average of all counterfactual scores
-    scores = [suff, comp, nec, ind]
-    n_valid = sum(1 for s in scores if s > 0)
-    overall = sum(scores) / n_valid if n_valid > 0 else 0.0
+    # Use availability-aware overall score (respects legitimate 0.0 scores and skips empty patches)
+    if cf and cf.component_scores:
+        available = [s for s in cf.component_scores.values() if s is not None]
+        overall = sum(available) / len(available) if available else 0.0
+    elif cf:
+        overall = cf.overall_counterfactual
+    else:
+        overall = 0.0
 
     return {
         "denoising": {
-            "in_circuit": {"score": suff, "label": "sufficiency"},
-            "out_circuit": {"score": comp, "label": "completeness"},
+            "in_circuit": {
+                "score": suff,
+                "logit_score": cf.logit_sufficiency if cf else 0.0,
+                "label": "sufficiency",
+            },
+            "out_circuit": {
+                "score": comp,
+                "logit_score": cf.logit_completeness if cf else 0.0,
+                "label": "completeness",
+            },
             "n_pairs": n_denoising,
         },
         "noising": {
-            "in_circuit": {"score": nec, "label": "necessity"},
-            "out_circuit": {"score": ind, "label": "independence"},
+            "in_circuit": {
+                "score": nec,
+                "logit_score": cf.logit_necessity if cf else 0.0,
+                "label": "necessity",
+            },
+            "out_circuit": {
+                "score": ind,
+                "logit_score": cf.logit_independence if cf else 0.0,
+                "label": "independence",
+            },
             "n_pairs": n_noising,
         },
+        "patching_mode": cf.patching_mode if cf else "node",
+        "pair_mode": cf.pair_mode if cf else "asymmetric",
+        "component_scores": cf.component_scores if cf else {},
+        "n_components_averaged": cf.n_components_averaged if cf else 0,
         "overall_score": overall,
+        "overall_logit_score": cf.overall_counterfactual_logit if cf else 0.0,
     }
 
 
@@ -314,21 +350,33 @@ def save_faithfulness_json(
         obs_component_scores = []
         if observational.noise:
             obs_component_scores.append(observational.noise.similarity.bit)
-        # Get per-type OOD agreements
+        # Get per-type OOD agreements (fall back to stored aggregates if raw samples omitted)
         if observational.ood:
-            ood_by_type: dict[str, list] = {}
-            for sample in observational.ood.samples:
-                st = getattr(sample, "sample_type", "multiply_positive")
-                ood_by_type.setdefault(st, []).append(sample)
-            for st in ["multiply_positive", "multiply_negative", "add", "subtract", "bimodal", "bimodal_inv"]:
-                samples = ood_by_type.get(st, [])
-                if samples:
-                    agreement = sum(s.agreement_bit for s in samples) / len(samples)
-                    obs_component_scores.append(agreement)
-        # Filter to only valid (non-zero) scores that contributed to overall
-        obs_valid_scores = [s for s in obs_component_scores if s > 0]
-        if obs_valid_scores:
-            obs_epsilon = abs(min(1.0 - s for s in obs_valid_scores))
+            ood_types = [
+                ("multiply_positive", "multiply_positive_agreement", "multiply_positive_n_samples"),
+                ("multiply_negative", "multiply_negative_agreement", "multiply_negative_n_samples"),
+                ("add", "add_agreement", "add_n_samples"),
+                ("subtract", "subtract_agreement", "subtract_n_samples"),
+                ("bimodal", "bimodal_agreement", "bimodal_n_samples"),
+                ("bimodal_inv", "bimodal_inv_agreement", "bimodal_inv_n_samples"),
+            ]
+            if observational.ood.samples:
+                ood_by_type: dict[str, list] = {}
+                for sample in observational.ood.samples:
+                    st = getattr(sample, "sample_type", "multiply_positive")
+                    ood_by_type.setdefault(st, []).append(sample)
+                for st, _, _ in ood_types:
+                    samples = ood_by_type.get(st, [])
+                    if samples:
+                        obs_component_scores.append(
+                            sum(s.agreement_bit for s in samples) / len(samples)
+                        )
+            else:
+                for _, ag_attr, n_attr in ood_types:
+                    if getattr(observational.ood, n_attr, 0) > 0:
+                        obs_component_scores.append(getattr(observational.ood, ag_attr, 0.0))
+        if obs_component_scores:
+            obs_epsilon = abs(min(1.0 - s for s in obs_component_scores))
 
     # Interventional: epsilon from the 4 mean bit similarities
     int_epsilon = 0.0
@@ -340,20 +388,22 @@ def save_faithfulness_json(
                 bit_sims = [ps.mean.bit for ps in stats_dict.values()]
                 if bit_sims:
                     int_component_scores.append(sum(bit_sims) / len(bit_sims))
-        int_valid_scores = [s for s in int_component_scores if s > 0]
-        if int_valid_scores:
-            int_epsilon = abs(min(1.0 - s for s in int_valid_scores))
+        if int_component_scores:
+            int_epsilon = abs(min(1.0 - s for s in int_component_scores))
 
-    # Counterfactual: epsilon from the 4 mean scores (suff, comp, nec, ind)
+    # Counterfactual: epsilon from availability-aware component scores (preserving 0.0)
     cf_epsilon = 0.0
     if faithfulness and faithfulness.counterfactual:
-        cf_component_scores = [
-            faithfulness.counterfactual.mean_sufficiency,
-            faithfulness.counterfactual.mean_completeness,
-            faithfulness.counterfactual.mean_necessity,
-            faithfulness.counterfactual.mean_independence,
-        ]
-        cf_valid_scores = [s for s in cf_component_scores if s > 0]
+        cf_obj = faithfulness.counterfactual
+        if cf_obj.component_scores:
+            cf_valid_scores = [s for s in cf_obj.component_scores.values() if s is not None]
+        else:
+            cf_valid_scores = [
+                cf_obj.mean_sufficiency,
+                cf_obj.mean_completeness,
+                cf_obj.mean_necessity,
+                cf_obj.mean_independence,
+            ]
         if cf_valid_scores:
             cf_epsilon = abs(min(1.0 - s for s in cf_valid_scores))
 
@@ -510,21 +560,34 @@ def _compute_subcircuit_scores(
         # Noise agreement
         if observational.noise:
             obs_component_scores.append(observational.noise.similarity.bit)
-        # OOD agreement by type
+        # OOD agreement by type (fall back to stored aggregates when raw samples omitted)
         if observational.ood:
-            ood_by_type: dict[str, list] = {}
-            for sample in observational.ood.samples:
-                st = getattr(sample, "sample_type", "multiply_positive")
-                ood_by_type.setdefault(st, []).append(sample)
-            for st in ["multiply_positive", "multiply_negative", "add", "subtract", "bimodal", "bimodal_inv"]:
-                samples = ood_by_type.get(st, [])
-                if samples:
-                    agreement = sum(s.agreement_bit for s in samples) / len(samples)
-                    obs_component_scores.append(agreement)
-        obs_valid_scores = [s for s in obs_component_scores if s > 0]
-        if obs_valid_scores:
-            obs_score = sum(obs_valid_scores) / len(obs_valid_scores)
-            obs_epsilon = abs(min(1.0 - s for s in obs_valid_scores))
+            ood_types = [
+                ("multiply_positive", "multiply_positive_agreement", "multiply_positive_n_samples"),
+                ("multiply_negative", "multiply_negative_agreement", "multiply_negative_n_samples"),
+                ("add", "add_agreement", "add_n_samples"),
+                ("subtract", "subtract_agreement", "subtract_n_samples"),
+                ("bimodal", "bimodal_agreement", "bimodal_n_samples"),
+                ("bimodal_inv", "bimodal_inv_agreement", "bimodal_inv_n_samples"),
+            ]
+            if observational.ood.samples:
+                ood_by_type: dict[str, list] = {}
+                for sample in observational.ood.samples:
+                    st = getattr(sample, "sample_type", "multiply_positive")
+                    ood_by_type.setdefault(st, []).append(sample)
+                for st, _, _ in ood_types:
+                    samples = ood_by_type.get(st, [])
+                    if samples:
+                        obs_component_scores.append(
+                            sum(s.agreement_bit for s in samples) / len(samples)
+                        )
+            else:
+                for _, ag_attr, n_attr in ood_types:
+                    if getattr(observational.ood, n_attr, 0) > 0:
+                        obs_component_scores.append(getattr(observational.ood, ag_attr, 0.0))
+        if obs_component_scores:
+            obs_score = sum(obs_component_scores) / len(obs_component_scores)
+            obs_epsilon = abs(min(1.0 - s for s in obs_component_scores))
 
     # Interventional score and epsilon (from faithfulness.interventional)
     # Use availability-aware averaging: only components with data contribute
@@ -549,26 +612,46 @@ def _compute_subcircuit_scores(
             int_score = sum(int_component_scores) / len(int_component_scores)
             int_epsilon = abs(min(1.0 - s for s in int_component_scores))
 
-    # Counterfactual score and epsilon (from faithfulness.counterfactual)
+    # Counterfactual score and epsilon (availability-aware, preserving legitimate 0.0 scores)
     cf_score = 0.0
     cf_epsilon = 0.0
     counterfactual = faithfulness.counterfactual if faithfulness else None
     if counterfactual:
-        cf_component_scores = [
-            counterfactual.mean_sufficiency,
-            counterfactual.mean_completeness,
-            counterfactual.mean_necessity,
-            counterfactual.mean_independence,
-        ]
-        cf_valid_scores = [s for s in cf_component_scores if s > 0]
+        if counterfactual.component_scores:
+            cf_valid_scores = [
+                s for s in counterfactual.component_scores.values() if s is not None
+            ]
+        else:
+            cf_valid_scores = [
+                counterfactual.mean_sufficiency,
+                counterfactual.mean_completeness,
+                counterfactual.mean_necessity,
+                counterfactual.mean_independence,
+            ]
         if cf_valid_scores:
             cf_score = sum(cf_valid_scores) / len(cf_valid_scores)
             cf_epsilon = abs(min(1.0 - s for s in cf_valid_scores))
 
-    # Overall score
-    all_scores = [obs_score, int_score, cf_score]
-    valid_scores = [s for s in all_scores if s > 0]
-    overall = sum(valid_scores) / len(valid_scores) if valid_scores else 0.0
+    # Overall score (average only categories that were computed)
+    category_scores = []
+    if observational is not None and (observational.noise is not None or observational.ood is not None):
+        category_scores.append(obs_score)
+    if interventional is not None and (
+        interventional.in_circuit_stats
+        or interventional.out_circuit_stats
+        or interventional.in_circuit_stats_ood
+        or interventional.out_circuit_stats_ood
+    ):
+        category_scores.append(int_score)
+    if counterfactual is not None and (
+        counterfactual.n_components_averaged > 0
+        or counterfactual.sufficiency_effects
+        or counterfactual.completeness_effects
+        or counterfactual.necessity_effects
+        or counterfactual.independence_effects
+    ):
+        category_scores.append(cf_score)
+    overall = sum(category_scores) / len(category_scores) if category_scores else 0.0
 
     return {
         "observational": {"score": obs_score, "epsilon": obs_epsilon},
@@ -785,7 +868,7 @@ def save_all_samples(
         path = os.path.join(folder, "samples.json")
         data = {"subcircuit": key_info, "samples": samples}
         with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+            json.dump(data, f, separators=(",", ":"))
         return path
 
     # Observational samples - noise perturbations

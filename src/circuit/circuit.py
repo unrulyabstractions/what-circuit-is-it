@@ -663,7 +663,10 @@ def enumerate_circuits_for_architecture(
     return all_circuits
 
 
-def enumerate_edge_variants(circuit: Circuit) -> list[Circuit]:
+def enumerate_edge_variants(
+    circuit: Circuit,
+    allow_bias_only: bool = False,
+) -> list[Circuit]:
     """
     For a given node pattern, enumerate all valid edge configurations.
 
@@ -671,6 +674,8 @@ def enumerate_edge_variants(circuit: Circuit) -> list[Circuit]:
 
     Args:
         circuit: A circuit with a specific node pattern
+        allow_bias_only: If True, allow zero-indegree kept hidden neurons whose
+            biases still contribute a constant under zero ablation.
 
     Returns:
         List of circuits with all valid edge configurations.
@@ -683,7 +688,7 @@ def enumerate_edge_variants(circuit: Circuit) -> list[Circuit]:
     pattern = NodePattern(layer_masks=layer_masks, layer_widths=layer_widths)
 
     circuits = []
-    for edge_masks in enumerate_edge_configs(pattern):
+    for edge_masks in enumerate_edge_configs(pattern, allow_bias_only=allow_bias_only):
         new_circuit = Circuit(node_masks=circuit.node_masks, edge_masks=edge_masks)
         circuits.append(new_circuit)
 

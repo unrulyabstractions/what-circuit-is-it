@@ -380,7 +380,12 @@ def load_results(run_dir: str | Path, device: str = "cpu"):
         faith_config_data = setup_data.get("faithfulness_config", {})
         faith_config = FaithfulnessConfig(
             n_interventions_per_patch=faith_config_data.get("n_interventions_per_patch", 100),
-            # n_counterfactual_pairs removed - we now use canonical inputs only
+            counterfactual_pair_mode=faith_config_data.get("counterfactual_pair_mode", "asymmetric"),
+            counterfactual_patching_mode=faith_config_data.get("counterfactual_patching_mode", "edge"),
+            strict_margin=faith_config_data.get("strict_margin", 1e-3),
+            allow_bias_only_edges=faith_config_data.get("allow_bias_only_edges", False),
+            zero_disconnected_biases=faith_config_data.get("zero_disconnected_biases", False),
+            store_raw_samples=faith_config_data.get("store_raw_samples", True),
         )
 
         setup = TrialSetup(
@@ -431,6 +436,9 @@ def load_results(run_dir: str | Path, device: str = "cpu"):
             trial.metrics.per_gate_metrics[gate_name] = GateMetrics(
                 test_acc=gate_data.get("test_acc", 0),
                 subcircuit_metrics=sc_metrics,
+                contribution_equivalence_groups=gate_data.get(
+                    "contribution_equivalence_groups", []
+                ),
             )
 
         # Load bests
@@ -585,6 +593,15 @@ def load_results(run_dir: str | Path, device: str = "cpu"):
                         mean_necessity=cf_data.get("mean_necessity", 0),
                         mean_independence=cf_data.get("mean_independence", 0),
                         overall_counterfactual=cf_data.get("overall_counterfactual", 0),
+                        logit_sufficiency=cf_data.get("logit_sufficiency", 0.0),
+                        logit_completeness=cf_data.get("logit_completeness", 0.0),
+                        logit_necessity=cf_data.get("logit_necessity", 0.0),
+                        logit_independence=cf_data.get("logit_independence", 0.0),
+                        overall_counterfactual_logit=cf_data.get("overall_counterfactual_logit", 0.0),
+                        patching_mode=cf_data.get("patching_mode", "edge"),
+                        pair_mode=cf_data.get("pair_mode", "asymmetric"),
+                        component_scores=cf_data.get("component_scores", {}),
+                        n_components_averaged=cf_data.get("n_components_averaged", 0),
                     )
 
                 trial.metrics.per_gate_bests_faith[gate_name].append(

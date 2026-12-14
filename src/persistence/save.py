@@ -91,6 +91,12 @@ def _save_json(data: dict, path: Path):
         json.dump(data, f, indent=2, default=str)
 
 
+def _save_json_compact(data: dict, path: Path):
+    """Save large dict as compact JSON (no whitespace indentation) for faster I/O."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"), default=str)
+
+
 def _save_gates_registry(result, run_dir: Path):
     """Save gates.json with gate name to base gate function mapping.
 
@@ -662,7 +668,7 @@ def save_results(result: ExperimentResult, run_dir: str | Path, logger=None):
         metrics_data = filter_non_serializable(trial.metrics)
         metrics_data["status"] = trial.status
         metrics_data["trial_id"] = trial.trial_id
-        _save_json(metrics_data, trial_dir / "metrics.json")
+        _save_json_compact(metrics_data, trial_dir / "metrics.json")
 
         # 5. Tensors PT - all tensor data
         _save_tensors(trial, trial_dir, logger)
@@ -780,7 +786,7 @@ def save_single_trial(trial, run_dir: str | Path, cfg, logger=None):
     metrics_data = filter_non_serializable(trial.metrics)
     metrics_data["status"] = trial.status
     metrics_data["trial_id"] = trial.trial_id
-    _save_json(metrics_data, trial_dir / "metrics.json")
+    _save_json_compact(metrics_data, trial_dir / "metrics.json")
 
     # 5. Tensors PT - all tensor data
     _save_tensors(trial, trial_dir, logger)

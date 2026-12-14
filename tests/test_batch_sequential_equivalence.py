@@ -51,12 +51,12 @@ def multi_output_model():
 
 
 def sequential_evaluate_circuits(model, circuits, x, gate_idx=0):
-    """Reference: evaluate circuits one at a time using model forward pass."""
+    """Reference: evaluate circuits one at a time using separated subcircuit models."""
     results = []
     with torch.inference_mode():
         for circuit in circuits:
-            intervention = circuit.to_intervention(model.device)
-            y = model(x, intervention=intervention)
+            submodel = model.separate_subcircuit(circuit, gate_idx=gate_idx)
+            y = submodel(x)
             if y.shape[-1] > 1:
                 y = y[:, gate_idx : gate_idx + 1]
             results.append(y)
@@ -76,8 +76,8 @@ def sequential_compute_metrics(model, circuits, x, y_target, y_pred, gate_idx=0)
 
     with torch.inference_mode():
         for circuit in circuits:
-            intervention = circuit.to_intervention(model.device)
-            y_circuit = model(x, intervention=intervention)
+            submodel = model.separate_subcircuit(circuit, gate_idx=gate_idx)
+            y_circuit = submodel(x)
             if y_circuit.shape[-1] > 1:
                 y_circuit = y_circuit[:, gate_idx : gate_idx + 1]
 
@@ -97,10 +97,9 @@ def sequential_compute_metrics(model, circuits, x, y_target, y_pred, gate_idx=0)
             best_sim = calculate_best_match_rate(y_pred, y_circuit).item()
             best_similarities.append(best_sim)
 
-            # Logit similarity (R²-like: 1 - mse/var)
+            # Logit similarity: bounded 1 / (1 + MSE)
             mse = ((y_circuit - y_pred) ** 2).mean()
-            var = y_pred.var().clamp(min=1e-8)
-            logit_sim = (1 - mse / var).item()
+            logit_sim = (1.0 / (1.0 + mse)).item()
             logit_similarities.append(logit_sim)
 
     return (

@@ -69,17 +69,18 @@ def test_formula_2_power_wd():
     (2, 2), (3, 2), (3, 3), (4, 2), (4, 3),
 ])
 def test_valid_circuit_count(width, depth):
-    """Verify enumerate_circuits_for_architecture returns (2^w - 1)^d valid circuits.
+    """Verify enumerate_circuits_for_architecture returns (2^w - 1)^d - 1 proper subcircuits.
 
-    Valid circuits must have at least 1 active node per hidden layer.
+    Valid subcircuits must have at least 1 active node per hidden layer and exclude
+    the full all-ones network.
     """
     model = MLP(hidden_sizes=[width] * depth, input_size=2, output_size=1, device="cpu")
-    expected = (2**width - 1) ** depth
+    expected = (2**width - 1) ** depth - 1
 
     circuits = enumerate_circuits_for_architecture(model.layer_sizes, use_tqdm=False)
 
     assert len(circuits) == expected, (
-        f"w={width}, d={depth}: expected (2^{width}-1)^{depth}={expected}, got {len(circuits)}"
+        f"w={width}, d={depth}: expected (2^{width}-1)^{depth}-1={expected}, got {len(circuits)}"
     )
 
 

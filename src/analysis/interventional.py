@@ -83,6 +83,7 @@ def calculate_patches_causal_effect(
     out_circuit: bool = False,
     device: str = "cpu",
     value_range: Optional[list] = None,
+    store_activations: bool = True,
 ) -> dict[str, list[InterventionEffect]]:
     """
     Calculate causal effects for a list of patches (BATCHED for performance).
@@ -98,6 +99,8 @@ def calculate_patches_causal_effect(
         n_interventions_per_patch: Number of random interventions per patch
         out_circuit: If True, proxy output is computed once without intervention
         device: Device for tensor creation
+        value_range: Single [lo, hi] or union [[lo1, hi1], ...]
+        store_activations: If False, skips recording per-layer activations (much faster)
 
     Returns:
         Dict mapping patch string repr to list of InterventionEffect
@@ -108,20 +111,25 @@ def calculate_patches_causal_effect(
     N = x.shape[0]
     n_ivs = n_interventions_per_patch
 
-    # Compute original activations (without intervention) for two-value display in viz
+    # Compute original outputs (and optionally activations for viz)
     with torch.inference_mode():
-        original_target_acts = target(x, return_activations=True)
-        original_proxy_acts = proxy(x, return_activations=True)
+        if store_activations:
+            original_target_acts = target(x, return_activations=True)
+            original_proxy_acts = proxy(x, return_activations=True)
+            original_target_acts_cpu = [a.cpu() for a in original_target_acts]
+            original_proxy_acts_cpu = [a.cpu() for a in original_proxy_acts]
+            if out_circuit:
+                proxy_acts_base = original_proxy_acts
+                y_proxy_base = proxy_acts_base[-1]
+        else:
+            original_target_acts_cpu = None
+            original_proxy_acts_cpu = None
+            proxy_acts_base = None
+            if out_circuit:
+                y_proxy_base = proxy(x)
 
-    if out_circuit:
-        # For out_circuit, proxy output is computed once without intervention
-        proxy_acts_base = original_proxy_acts
-        y_proxy_base = proxy_acts_base[-1]
-
-    # Pre-move original activations to CPU (shared across all effects, avoids redundant transfers)
-    # These are only used for visualization, not computation
-    original_target_acts_cpu = [a.cpu() for a in original_target_acts]
-    original_proxy_acts_cpu = [a.cpu() for a in original_proxy_acts]
+    # Pre-expand x once for all patches
+    x_expanded = x.repeat(n_ivs, 1)  # [n_ivs * N, input_dim]
 
     intervention_results = {}
 
@@ -131,11 +139,7 @@ def calculate_patches_causal_effect(
         # Create batched intervention values: [n_ivs, k]
         batched_values = _sample_from_value_range((n_ivs, k), value_range, device)
 
-        # Expand x from [N, input_dim] to [n_ivs * N, input_dim]
-        x_expanded = x.repeat(n_ivs, 1)  # [n_ivs * N, input_dim]
-
         # Expand intervention values: each intervention applies to N consecutive samples
-        # Shape: [n_ivs * N, k] - repeat each intervention value N times
         values_expanded = batched_values.repeat_interleave(N, dim=0)
 
         # Create single batched intervention
@@ -146,58 +150,83 @@ def calculate_patches_causal_effect(
 
         # Run single forward pass for all interventions
         with torch.inference_mode():
-            target_acts_batched = target(
-                x_expanded, intervention=batched_iv, return_activations=True
-            )
-            y_target_batched = target_acts_batched[-1]  # [n_ivs * N, output_dim]
-
-            if not out_circuit:
-                proxy_acts_batched = proxy(
+            if store_activations:
+                target_acts_batched = target(
                     x_expanded, intervention=batched_iv, return_activations=True
                 )
-                y_proxy_batched = proxy_acts_batched[-1]
+                y_target_batched = target_acts_batched[-1]
 
-        # Reshape outputs: [n_ivs * N, ...] -> [n_ivs, N, ...]
-        y_target_per_iv = y_target_batched.view(n_ivs, N, -1)
-        if not out_circuit:
-            y_proxy_per_iv = y_proxy_batched.view(n_ivs, N, -1)
-
-        # Reshape activations per layer
-        target_acts_per_iv = [a.view(n_ivs, N, -1) for a in target_acts_batched]
-        if not out_circuit:
-            proxy_acts_per_iv = [a.view(n_ivs, N, -1) for a in proxy_acts_batched]
-
-        # Build per-intervention results
-        patch_results = []
-        for i in range(n_ivs):
-            # Extract this intervention's values
-            iv_values = batched_values[i]  # [k]
-            single_iv = Intervention(
-                patches={batched_patch: ("add", iv_values.unsqueeze(0))}
-            )
-
-            # Extract outputs for this intervention (mean over samples)
-            y_target_i = y_target_per_iv[i]  # [N, output_dim]
-            if out_circuit:
-                y_proxy_i = y_proxy_base
-                proxy_acts_i = [a for a in proxy_acts_base]
+                if not out_circuit:
+                    proxy_acts_batched = proxy(
+                        x_expanded, intervention=batched_iv, return_activations=True
+                    )
+                    y_proxy_batched = proxy_acts_batched[-1]
             else:
-                y_proxy_i = y_proxy_per_iv[i]
-                proxy_acts_i = [a[i] for a in proxy_acts_per_iv]
+                target_acts_batched = None
+                proxy_acts_batched = None
+                y_target_batched = target(x_expanded, intervention=batched_iv)
+                if not out_circuit:
+                    y_proxy_batched = proxy(x_expanded, intervention=batched_iv)
 
-            target_acts_i = [a[i] for a in target_acts_per_iv]
+            # Reshape outputs: [n_ivs, N, output_dim]
+            y_target_per_iv = y_target_batched.view(n_ivs, N, -1)
+            if out_circuit:
+                y_proxy_per_iv = y_proxy_base.view(1, N, -1).expand(n_ivs, -1, -1)
+            else:
+                y_proxy_per_iv = y_proxy_batched.view(n_ivs, N, -1)
 
-            patch_results.append(
-                calculate_intervention_effect(
-                    single_iv,
-                    y_target_i,
-                    y_proxy_i,
-                    target_activations=target_acts_i,
-                    proxy_activations=proxy_acts_i,
-                    original_target_activations=original_target_acts_cpu,
-                    original_proxy_activations=original_proxy_acts_cpu,
+            # Vectorized similarity metrics across all n_ivs at once
+            bit_t = y_target_per_iv > 0
+            bit_p = y_proxy_per_iv > 0
+            bit_sims = (bit_t == bit_p).float().mean(dim=(1, 2)).cpu().tolist()
+            mse_per_iv = ((y_target_per_iv - y_proxy_per_iv) ** 2).mean(dim=(1, 2))
+            logit_sims = (1.0 / (1.0 + mse_per_iv)).cpu().tolist()
+
+        if store_activations:
+            target_acts_per_iv = [a.view(n_ivs, N, -1) for a in target_acts_batched]
+            if not out_circuit:
+                proxy_acts_per_iv = [a.view(n_ivs, N, -1) for a in proxy_acts_batched]
+
+            patch_results = []
+            for i in range(n_ivs):
+                iv_values = batched_values[i]
+                single_iv = Intervention(
+                    patches={batched_patch: ("add", iv_values.unsqueeze(0))}
                 )
-            )
+                y_target_i = y_target_per_iv[i]
+                if out_circuit:
+                    y_proxy_i = y_proxy_base
+                    proxy_acts_i = [a for a in proxy_acts_base]
+                else:
+                    y_proxy_i = y_proxy_per_iv[i]
+                    proxy_acts_i = [a[i] for a in proxy_acts_per_iv]
+                target_acts_i = [a[i] for a in target_acts_per_iv]
+                patch_results.append(
+                    InterventionEffect(
+                        intervention=single_iv,
+                        y_target=y_target_i.detach(),
+                        y_proxy=y_proxy_i.detach(),
+                        logit_similarity=float(logit_sims[i]),
+                        bit_similarity=float(bit_sims[i]),
+                        best_similarity=float(bit_sims[i]),
+                        target_activations=target_acts_i,
+                        proxy_activations=proxy_acts_i,
+                        original_target_activations=original_target_acts_cpu,
+                        original_proxy_activations=original_proxy_acts_cpu,
+                    )
+                )
+        else:
+            patch_results = [
+                InterventionEffect(
+                    intervention=None,
+                    y_target=None,
+                    y_proxy=None,
+                    logit_similarity=float(logit_sims[i]),
+                    bit_similarity=float(bit_sims[i]),
+                    best_similarity=float(bit_sims[i]),
+                )
+                for i in range(n_ivs)
+            ]
 
         intervention_results[str(patch)] = patch_results
 
@@ -366,12 +395,14 @@ def _create_intervention_samples(
 def _compute_patch_statistics(
     effects_dict: dict[str, list[InterventionEffect]],
     x: torch.Tensor = None,
+    store_samples: bool = True,
 ) -> tuple[dict[str, PatchStatistics], list[float]]:
     """Helper to compute patch statistics from effects dict.
 
     Args:
         effects_dict: Dict mapping patch keys to lists of InterventionEffect
         x: Input tensor [N, input_dim] - used to track base_input per sample
+        store_samples: If False, omits detailed InterventionalSample objects
     """
     stats = {}
     all_sims = []
@@ -383,7 +414,11 @@ def _compute_patch_statistics(
         best_sims = [e.best_similarity for e in effects]
         all_sims.extend(bit_sims)
 
-        samples = _create_intervention_samples(patch_key, effects, x=x)
+        samples = (
+            _create_intervention_samples(patch_key, effects, x=x)
+            if (store_samples and effects[0].y_target is not None)
+            else []
+        )
 
         stats[patch_key] = PatchStatistics(
             mean=Similarity(

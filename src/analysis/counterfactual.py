@@ -4,6 +4,7 @@ Handles clean/corrupted data pair creation and patch intervention creation
 for counterfactual experiments (denoising and noising).
 """
 
+import warnings
 from dataclasses import dataclass
 
 import torch
@@ -97,67 +98,104 @@ def create_canonical_counterfactual_pairs(
     model,
     gate_idx: int,
     n_inputs: int,
-    ground_truth_fn,
+    ground_truth_fn=None,
     device: str = "cpu",
+    pair_mode: str = "asymmetric",
+    require_gt_match: bool = False,
 ) -> list[CleanCorruptedPair]:
     """
     Create counterfactual pairs from canonical inputs ONLY.
 
     For a 2-input gate, uses the 4 canonical inputs: (0,0), (0,1), (1,0), (1,1).
-    Creates pairs where the gate output differs.
+
+    Pair modes:
+    - `"asymmetric"` (default, matches Heimersheim & Nanda arXiv:2404.15255):
+      `clean` has model output bit `1`, `corrupted` has output bit `0`.
+      This keeps denoising (sufficiency) and noising (necessity) distinct.
+    - `"asymmetric_rev"`: `clean` has output bit `0`, `corrupted` has bit `1`.
+    - `"swap_closed"`: legacy mode including both `(i, j)` and `(j, i)` for every
+      differing pair (mathematically forces mean necessity == mean sufficiency and
+      mean independence == mean completeness).
 
     Args:
         model: The full model (or gate model)
         gate_idx: Which gate output to compare
         n_inputs: Number of input bits (2 or 3)
-        ground_truth_fn: Function(input_tensor) -> expected output
+        ground_truth_fn: Optional callable(input_tensor) -> expected bit (0.0 or 1.0);
+            used to validate model canonical accuracy.
         device: Compute device
+        pair_mode: `"asymmetric"`, `"asymmetric_rev"`, or `"swap_closed"`
+        require_gt_match: If True and `ground_truth_fn` is provided, raise ValueError
+            when the model disagrees with ground truth on any canonical input.
 
     Returns:
-        List of CleanCorruptedPair objects for all pairs with differing outputs
+        List of CleanCorruptedPair objects.
     """
+    if pair_mode not in ("asymmetric", "asymmetric_rev", "swap_closed"):
+        raise ValueError(f"Unknown pair_mode: {pair_mode}")
+
     pairs = []
 
     # Generate all canonical inputs
+    n_canonical = 2**n_inputs
     canonical_inputs = []
     canonical_outputs = []
 
-    for i in range(2**n_inputs):
+    for i in range(n_canonical):
         bits = [(i >> j) & 1 for j in range(n_inputs)]
         inp = torch.tensor([bits], dtype=torch.float32, device=device)
         canonical_inputs.append(inp)
-        canonical_outputs.append(ground_truth_fn(inp))
+        if ground_truth_fn is not None:
+            canonical_outputs.append(float(ground_truth_fn(inp)))
 
     # Stack for batch processing
     x_all = torch.cat(canonical_inputs, dim=0)  # [4 or 8, n_inputs]
 
     # Get model outputs and activations for all canonical inputs
     with torch.inference_mode():
-        y_all = model(x_all)  # [4 or 8, n_gates]
         activations_all = model(x_all, return_activations=True)  # list of [4 or 8, hidden]
+        y_all = activations_all[-1]  # [4 or 8, n_gates]
 
     # Get the gate-specific outputs
     y_gate = y_all[..., gate_idx : gate_idx + 1]  # [4 or 8, 1]
     y_binary = logits_to_binary(y_gate)  # [4 or 8, 1]
 
-    # Create pairs where outputs differ
-    n_canonical = 2**n_inputs
+    # Validate model canonical predictions against ground_truth_fn if supplied
+    if ground_truth_fn is not None:
+        gt_tensor = torch.tensor(canonical_outputs, dtype=torch.float32, device=device).unsqueeze(1)
+        mismatches = int((y_binary != gt_tensor).sum().item())
+        if mismatches > 0:
+            msg = (
+                f"Model disagrees with ground_truth_fn on {mismatches}/{n_canonical} "
+                f"canonical inputs (gate_idx={gate_idx})."
+            )
+            if require_gt_match:
+                raise ValueError(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+
+    # Create pairs according to pair_mode
     for i in range(n_canonical):
+        bi = int(y_binary[i].item())
         for j in range(n_canonical):
             if i == j:
                 continue
-            # Check if outputs differ
-            if not torch.equal(y_binary[i], y_binary[j]):
-                pairs.append(
-                    CleanCorruptedPair(
-                        x_clean=x_all[i : i + 1],
-                        x_corrupted=x_all[j : j + 1],
-                        y_clean=y_gate[i : i + 1],
-                        y_corrupted=y_gate[j : j + 1],
-                        act_clean=[a[i : i + 1] for a in activations_all],
-                        act_corrupted=[a[j : j + 1] for a in activations_all],
-                    )
+            bj = int(y_binary[j].item())
+            if bi == bj:
+                continue
+            if pair_mode == "asymmetric" and not (bi == 1 and bj == 0):
+                continue
+            if pair_mode == "asymmetric_rev" and not (bi == 0 and bj == 1):
+                continue
+            pairs.append(
+                CleanCorruptedPair(
+                    x_clean=x_all[i : i + 1],
+                    x_corrupted=x_all[j : j + 1],
+                    y_clean=y_gate[i : i + 1],
+                    y_corrupted=y_gate[j : j + 1],
+                    act_clean=[a[i : i + 1] for a in activations_all],
+                    act_corrupted=[a[j : j + 1] for a in activations_all],
                 )
+            )
 
     return pairs
 

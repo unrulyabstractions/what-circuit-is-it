@@ -401,6 +401,8 @@ class PersistentPGD:
             self.sources[name] = torch.rand(shape, device=device).requires_grad_(True)
             self.m[name] = torch.zeros(shape, device=device)
             self.v[name] = torch.zeros(shape, device=device)
+        self._source_names: list[str] = list(self.sources.keys())
+        self._source_list: list[Tensor] = [self.sources[n] for n in self._source_names]
         self.t = 0
 
     def _masks_from_sources(
@@ -435,24 +437,26 @@ class PersistentPGD:
     ) -> None:
         for _ in range(self.cfg.ppgd_inner_steps):
             loss = self.recon_loss(cm, x, target_logits, ci_lower)
-            grads = torch.autograd.grad(loss, list(self.sources.values()))
-            self._adam_step(dict(zip(self.sources, grads, strict=True)), lr)
+            grads = torch.autograd.grad(loss, self._source_list)
+            self._adam_step_list(grads, lr)
 
     def external_step(self, grads: dict[str, Tensor], lr: float) -> None:
-        self._adam_step(grads, lr)
+        self._adam_step_list([grads[n] for n in self._source_names], lr)
 
-    def _adam_step(self, grads: dict[str, Tensor], lr: float) -> None:
+    def _adam_step_list(self, grads: tuple[Tensor, ...] | list[Tensor], lr: float) -> None:
         self.t += 1
         bc1 = 1 - self.cfg.ppgd_beta1**self.t
         bc2 = 1 - self.cfg.ppgd_beta2**self.t
+        b1 = self.cfg.ppgd_beta1
+        b2 = self.cfg.ppgd_beta2
+        eps = self.cfg.ppgd_eps
         with torch.no_grad():
-            for name, src in self.sources.items():
-                g = grads[name]
+            for name, src, g in zip(self._source_names, self._source_list, grads, strict=True):
                 m, v = self.m[name], self.v[name]
-                m.mul_(self.cfg.ppgd_beta1).add_(g, alpha=1 - self.cfg.ppgd_beta1)
-                v.mul_(self.cfg.ppgd_beta2).addcmul_(g, g, value=1 - self.cfg.ppgd_beta2)
+                m.mul_(b1).add_(g, alpha=1 - b1)
+                v.mul_(b2).addcmul_(g, g, value=1 - b2)
                 # Gradient ASCENT: adversary maximizes reconstruction error
-                src.add_(lr * (m / bc1) / ((v / bc2).sqrt() + self.cfg.ppgd_eps))
+                src.add_(lr * (m / bc1) / ((v / bc2).sqrt() + eps))
                 src.clamp_(0.0, 1.0)
 
 
@@ -552,15 +556,14 @@ def decompose_mlp_vpd(
         )
 
         ppgd_grads = torch.autograd.grad(
-            loss_ppgd, list(ppgd.sources.values()), retain_graph=True
+            loss_ppgd, ppgd._source_list, retain_graph=True
         )
-        ppgd_grads_dict = dict(zip(ppgd.sources, ppgd_grads, strict=True))
 
-        opt.zero_grad()
+        opt.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(component_params, cfg.grad_clip_components)
         opt.step()
-        ppgd.external_step(ppgd_grads_dict, ppgd_lr)
+        ppgd._adam_step_list(ppgd_grads, ppgd_lr)
 
         if verbose and step % cfg.log_every == 0:
             print(

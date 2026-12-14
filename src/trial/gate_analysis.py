@@ -1,6 +1,10 @@
 """Gate analysis - per-gate metric computation, edge optimization, and faithfulness."""
 
-from src.analysis import filter_subcircuits
+from src.analysis import (
+    check_strong_non_degeneracy,
+    filter_subcircuits,
+    group_contribution_equivalence,
+)
 from src.analysis.counterfactual import create_canonical_counterfactual_pairs
 from src.circuit import (
     batch_compute_canonical_accuracy,
@@ -103,13 +107,14 @@ def analyze_gate(
         inp_np = inp.cpu().numpy()
         return float(logic_gate.gate_fn(inp_np)[0])
 
-    canonical_accuracies = batch_compute_canonical_accuracy(
+    canonical_accuracies, canonical_margins = batch_compute_canonical_accuracy(
         model=model,
         circuits=subcircuits,
         gate_idx=gate_idx,
         n_inputs=n_inputs,
         ground_truth_fn=ground_truth_fn,
         eval_device=eval_device,
+        return_margins=True,
     )
 
     precomputed = (
@@ -130,6 +135,7 @@ def analyze_gate(
         eval_device=eval_device,
     )
 
+    strict_margin = getattr(setup.faithfulness_config, "strict_margin", 1e-3)
     subcircuit_metrics = [
         SubcircuitMetrics(
             idx=idx,
@@ -137,6 +143,10 @@ def analyze_gate(
             logit_similarity=float(logit_sims[idx]),
             bit_similarity=float(bit_sims[idx]),
             best_similarity=float(best_sims[idx]),
+            min_margin=float(canonical_margins[idx]),
+            strict_perfect=bool(
+                canonical_accuracies[idx] == 1.0 and canonical_margins[idx] >= strict_margin
+            ),
         )
         for idx in range(len(subcircuits))
     ]
@@ -182,6 +192,7 @@ def analyze_gate(
         eval_device=eval_device,
         min_edge_variations=setup.faithfulness_config.min_edge_variations_per_subcircuit,
         max_edge_variations=setup.faithfulness_config.max_edge_variations_per_subcircuit,
+        allow_bias_only=getattr(setup.faithfulness_config, "allow_bias_only_edges", False),
     )
 
     # Build flat subcircuit indices using make_subcircuit_idx(node_mask_idx, edge_variant_rank)
@@ -218,9 +229,12 @@ def analyze_gate(
     }
 
     # Create subcircuit models for all variations
+    zero_disc_biases = getattr(setup.faithfulness_config, "zero_disconnected_biases", False)
     best_subcircuit_models = {
         subcircuit_idx: gate_model.separate_subcircuit(
-            all_circuits[subcircuit_idx], gate_idx=gate_idx
+            all_circuits[subcircuit_idx],
+            gate_idx=0,  # gate_model is already single-gate
+            zero_disconnected_biases=zero_disc_biases,
         )
         for subcircuit_idx in all_subcircuit_keys
     }
@@ -240,8 +254,23 @@ def analyze_gate(
 
     x_canonical = torch.cat(canonical_x, dim=0)  # [4 or 8, n_inputs]
     with torch.inference_mode():
-        y_canonical = gate_model(x_canonical)  # [4 or 8, 1]
         activations_canonical = gate_model(x_canonical, return_activations=True)
+        y_canonical = activations_canonical[-1]  # [4 or 8, 1]
+
+    # Run strong non-degeneracy & contribution-equivalence checks on selected node patterns
+    selected_node_circuits = {idx: subcircuits[idx] for idx in best_node_indices}
+    for idx in best_node_indices:
+        nd_report = check_strong_non_degeneracy(
+            gate_model, subcircuits[idx], x_canonical, gate_idx=0
+        )
+        per_gate_metrics[gate_name].subcircuit_metrics[idx].strongly_non_degenerate = (
+            nd_report.is_strongly_non_degenerate
+        )
+    per_gate_metrics[gate_name].contribution_equivalence_groups = (
+        group_contribution_equivalence(
+            gate_model, selected_node_circuits, x_canonical, gate_idx=0, scaled=False
+        )
+    )
 
     # Create counterfactual pairs from canonical inputs
     counterfactual_pairs = create_canonical_counterfactual_pairs(
@@ -250,6 +279,7 @@ def analyze_gate(
         n_inputs=n_inputs,
         ground_truth_fn=ground_truth_fn,
         device=device,
+        pair_mode=getattr(setup.faithfulness_config, "counterfactual_pair_mode", "asymmetric"),
     )
 
     update_status(f"STARTED_FAITH:{gate_idx}")
@@ -265,6 +295,7 @@ def analyze_gate(
         setup.faithfulness_config,
         device,
         parallel_config,
+        subcircuit_circuits=all_circuits,
     )
     update_status(f"FINISHED_FAITH:{gate_idx}")
 

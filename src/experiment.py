@@ -138,7 +138,9 @@ def build_trial_settings(
 
 
 def experiment_run(
-    cfg: ExperimentConfig, logger=None
+    cfg: ExperimentConfig,
+    logger=None,
+    precomputed_setup: tuple[list[TrialSetting], TrialData] | None = None,
 ) -> tuple[Iterator[TrialResult], TrialData]:
     """Prepare experiment and return iterator for trial results.
 
@@ -158,7 +160,10 @@ def experiment_run(
     )
     logger and logger.info(f"\n\n ExperimentConfig: \n {cfg} \n\n")
 
-    trial_settings, master_data = build_trial_settings(cfg, logger)
+    if precomputed_setup is not None:
+        trial_settings, master_data = precomputed_setup
+    else:
+        trial_settings, master_data = build_trial_settings(cfg, logger)
 
     logger and logger.info(f"\nRunning {len(trial_settings)} trials iteratively\n")
 
@@ -196,6 +201,7 @@ def run_experiment(
     cfg: ExperimentConfig,
     logger=None,
     max_parallel_trials: int = 1,
+    precomputed_setup: tuple[list[TrialSetting], TrialData] | None = None,
 ) -> tuple[ExperimentResult, TrialData]:
     """Run all trials in an experiment (parallel or serial).
 
@@ -216,8 +222,11 @@ def run_experiment(
 
     experiment_result = ExperimentResult(config=cfg)
 
-    # Get all trial settings and master data
-    trial_settings, master_data = build_trial_settings(cfg, logger)
+    # Get all trial settings and master data (reuse if precomputed)
+    if precomputed_setup is not None:
+        trial_settings, master_data = precomputed_setup
+    else:
+        trial_settings, master_data = build_trial_settings(cfg, logger)
 
     logger and logger.info(f"\nRunning {len(trial_settings)} trials\n")
 

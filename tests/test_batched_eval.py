@@ -17,14 +17,12 @@ from src.circuit import (
 
 
 def sequential_evaluate(model, circuits, x, gate_idx=0):
-    """Sequential evaluation for comparison."""
+    """Sequential evaluation for comparison using separated subcircuit models."""
     results = []
     with torch.no_grad():
         for circuit in circuits:
-            intervention = circuit.to_intervention(model.device)
-            y = model(x, intervention=intervention)
-            if y.shape[-1] > 1:
-                y = y[:, gate_idx:gate_idx+1]
+            submodel = model.separate_subcircuit(circuit, gate_idx=gate_idx)
+            y = submodel(x)
             results.append(y.cpu().numpy())
     return np.stack(results)
 
@@ -323,12 +321,14 @@ def test_batch_evaluate_edge_variants_returns_results():
 
     assert len(results) == len(test_circuits)
 
-    for orig_idx, opt_circuit, acc, logit_sim, bit_sim in results:
+    for orig_idx, top_variants, stats in results:
         assert 0 <= orig_idx < len(test_circuits)
-        assert opt_circuit is not None
-        assert 0 <= acc <= 1
-        assert 0 <= bit_sim <= 1
-        # logit_sim can be negative if MSE > 1
+        assert len(top_variants) >= 1
+        best = stats.best
+        assert best.circuit is not None
+        assert 0 <= best.acc <= 1
+        assert 0 <= best.bit_sim <= 1
+        assert 0 <= best.logit_sim <= 1
 
 
 def test_batch_evaluate_edge_variants_preserves_node_pattern():
@@ -347,12 +347,14 @@ def test_batch_evaluate_edge_variants_preserves_node_pattern():
         model, test_circuits, x, y_target, y_pred, gate_idx=0
     )
 
-    for orig_idx, opt_circuit, _, _, _ in results:
+    for orig_idx, top_variants, _ in results:
         original = test_circuits[orig_idx]
-        # Node masks should match exactly
-        assert len(opt_circuit.node_masks) == len(original.node_masks)
-        for opt_nm, orig_nm in zip(opt_circuit.node_masks, original.node_masks):
-            np.testing.assert_array_equal(opt_nm, orig_nm)
+        for variant in top_variants:
+            opt_circuit = variant.circuit
+            # Node masks should match exactly
+            assert len(opt_circuit.node_masks) == len(original.node_masks)
+            for opt_nm, orig_nm in zip(opt_circuit.node_masks, original.node_masks):
+                np.testing.assert_array_equal(opt_nm, orig_nm)
 
 
 def test_batch_evaluate_edge_variants_multi_gate():

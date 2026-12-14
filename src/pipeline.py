@@ -163,6 +163,7 @@ def run_monolith(
     spd: bool = False,
     viz_config: VizConfig | None = None,
     spd_device: str = "cpu",
+    precomputed_setup: tuple | None = None,
 ) -> ExperimentResult:
     """Run all trials at once, save at the end.
 
@@ -171,7 +172,9 @@ def run_monolith(
     if viz_config is None:
         viz_config = VizConfig()
 
-    experiment_result, master_data = run_experiment(cfg, logger=logger)
+    experiment_result, master_data = run_experiment(
+        cfg, logger=logger, precomputed_setup=precomputed_setup
+    )
     save_training_data(master_data, run_dir, gate_names=cfg.target_logic_gates)
     save_experiment_results(experiment_result, run_dir=run_dir)
 
@@ -195,6 +198,7 @@ def run_iteratively(
     spd: bool = False,
     viz_config: VizConfig | None = None,
     spd_device: str = "cpu",
+    precomputed_setup: tuple | None = None,
 ) -> ExperimentResult:
     """Run trials one at a time, saving after each.
 
@@ -210,7 +214,9 @@ def run_iteratively(
     if viz_config is None:
         viz_config = VizConfig()
 
-    trial_iterator, master_data = experiment_run(cfg, logger=logger)
+    trial_iterator, master_data = experiment_run(
+        cfg, logger=logger, precomputed_setup=precomputed_setup
+    )
     save_training_data(master_data, run_dir, gate_names=cfg.target_logic_gates)
 
     trial_count = 0

@@ -169,6 +169,14 @@ class FaithfulnessConfig(SchemaClass):
     skip_interventional: bool = False
     skip_counterfactual: bool = False
 
+    # Counterfactual & identifiability fixes
+    counterfactual_pair_mode: str = "asymmetric"  # "asymmetric" | "asymmetric_rev" | "swap_closed"
+    counterfactual_patching_mode: str = "edge"  # "edge" | "node"
+    strict_margin: float = 1e-3  # Positive logit margin delta for StrictPerfect
+    allow_bias_only_edges: bool = False  # Allow zero-indegree hidden neurons in edge enumeration
+    zero_disconnected_biases: bool = False  # Zero hidden bias when all incoming edges are cut
+    store_raw_samples: bool = True  # Store per-sample activation arrays for visualization
+
     def __post_init__(self):
         super().__post_init__()
         if self.min_subcircuits_per_gate < 1:

@@ -126,29 +126,46 @@ def count_node_patterns(layer_widths: list[int]) -> int:
 def enumerate_edge_configs(
     pattern: NodePattern,
     require_connectivity: bool = True,
+    allow_bias_only: bool = False,
 ) -> Iterator[list[np.ndarray]]:
     """
     Enumerate all valid edge configurations for a node pattern.
 
-    Each active node must have at least one incoming edge (except input)
-    and one outgoing edge (except output).
+    By default (`require_connectivity=True, allow_bias_only=False`), each active
+    node must have at least one incoming edge (except input) and one outgoing
+    edge (except output).
+
+    When `allow_bias_only=True`, kept hidden neurons may have zero incoming
+    edges while keeping at least one outgoing edge: under zero-ablation
+    (`separate_subcircuit` with biases kept), a cut-input hidden neuron still
+    contributes a constant `u_i * sigma(b_i)` that can be essential in a minimal
+    perfect edge mask (`BooleanCircuits.biasMask_minimalEdgePerfect`).
 
     Args:
         pattern: The node pattern to enumerate edges for
-        require_connectivity: If True, enforce that each active node has
-            at least one incoming and outgoing edge
+        require_connectivity: If True, enforce node degree constraints
+        allow_bias_only: If True, relax the incoming-edge constraint on hidden
+            layers so bias-only kept hidden neurons are included.
 
     Yields:
         List of edge mask arrays, one per layer transition.
     """
     arrays = pattern.to_arrays()
+    n_transitions = len(arrays) - 1
 
     # Generate edge masks for each layer transition
     layer_edge_options = []
-    for i in range(len(arrays) - 1):
+    for i in range(n_transitions):
         in_mask = arrays[i]
         out_mask = arrays[i + 1]
-        edge_options = _enumerate_layer_edges(in_mask, out_mask, require_connectivity)
+        is_hidden_out = i < n_transitions - 1
+        edge_options = _enumerate_layer_edges(
+            in_mask,
+            out_mask,
+            require_connectivity=require_connectivity,
+            require_in_edges=require_connectivity and not (allow_bias_only and is_hidden_out),
+            require_out_edges=require_connectivity and not (allow_bias_only and i == 0),
+        )
         if not edge_options:
             return  # No valid edge configs for this layer
         layer_edge_options.append(edge_options)
@@ -162,6 +179,8 @@ def _enumerate_layer_edges(
     in_mask: np.ndarray,
     out_mask: np.ndarray,
     require_connectivity: bool = True,
+    require_in_edges: bool | None = None,
+    require_out_edges: bool | None = None,
 ) -> list[np.ndarray]:
     """
     Enumerate valid edge masks between two layers.
@@ -169,11 +188,18 @@ def _enumerate_layer_edges(
     Args:
         in_mask: Binary mask for input layer (1 = active)
         out_mask: Binary mask for output layer (1 = active)
-        require_connectivity: If True, each active node needs connections
+        require_connectivity: Default for both incoming/outgoing edge checks
+        require_in_edges: Override whether every active output node needs >=1 incoming edge
+        require_out_edges: Override whether every active input node needs >=1 outgoing edge
 
     Returns:
         List of valid edge mask arrays (shape: [out_size, in_size])
     """
+    if require_in_edges is None:
+        require_in_edges = require_connectivity
+    if require_out_edges is None:
+        require_out_edges = require_connectivity
+
     in_active = np.where(in_mask == 1)[0]
     out_active = np.where(out_mask == 1)[0]
 
@@ -194,21 +220,19 @@ def _enumerate_layer_edges(
 
     valid_masks = []
 
-    # Enumerate all 2^(n_edges) combinations
-    for bits in range(1, 1 << n_edges):  # Skip all-zeros
+    # Enumerate all 2^(n_edges) combinations (include 0 if neither degree constraint holds)
+    start_bits = 0 if (not require_in_edges and not require_out_edges) else 1
+    for bits in range(start_bits, 1 << n_edges):
         # Decode bits to edge pattern
         edge_pattern = np.array(
             [(bits >> i) & 1 for i in range(n_edges)], dtype=np.int8
         )
         edge_pattern = edge_pattern.reshape(n_out, n_in)
 
-        if require_connectivity:
-            # Each output node needs at least one incoming edge
-            if not np.all(edge_pattern.sum(axis=1) > 0):
-                continue
-            # Each input node needs at least one outgoing edge
-            if not np.all(edge_pattern.sum(axis=0) > 0):
-                continue
+        if require_in_edges and not np.all(edge_pattern.sum(axis=1) > 0):
+            continue
+        if require_out_edges and not np.all(edge_pattern.sum(axis=0) > 0):
+            continue
 
         # Build full edge mask
         mask = base.copy()

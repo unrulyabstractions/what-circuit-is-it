@@ -8,8 +8,8 @@ from src.circuit import Circuit, enumerate_circuits_for_architecture
 from src.model import MLP
 from src.experiment_config import IdentifiabilityConstraints
 from src.schemas import SubcircuitMetrics
-from src.analysis import (
-    filter_subcircuits,
+from src.analysis import filter_subcircuits
+from src.analysis.perturbations import (
     _generate_ood_multiply_samples,
     _generate_noise_samples,
 )
@@ -41,8 +41,8 @@ class TestFilterSubcircuits:
         ]
 
         result = filter_subcircuits(constraints, metrics, circuits, structures)
-        # 1 - 0.9 = 0.1 > 0.001, so all should be filtered
-        assert len(result) == 0
+        # 1 - 0.9 = 0.1 > 0.001, so none pass epsilon threshold (fallback indices may still be returned)
+        assert result.n_passing == 0
 
     def test_epsilon_filtering_lenient(self, model_and_circuits):
         """Lenient epsilon should allow more subcircuits."""
@@ -62,8 +62,8 @@ class TestFilterSubcircuits:
 
         result = filter_subcircuits(constraints, metrics, circuits, structures)
         # First 5 have 1 - 0.95 = 0.05 < 0.2, should pass
-        assert len(result) > 0
-        assert all(idx < 5 for idx in result)
+        assert len(result.indices) > 0
+        assert all(idx < 5 for idx in result.indices)
 
     def test_both_thresholds_must_pass(self, model_and_circuits):
         """Both bit_similarity AND accuracy must meet epsilon."""
@@ -82,7 +82,7 @@ class TestFilterSubcircuits:
         ]
 
         result = filter_subcircuits(constraints, metrics, circuits, structures)
-        assert len(result) == 0  # All filtered due to low bit_similarity
+        assert result.n_passing == 0  # All fail due to low bit_similarity
 
     def test_deduplication_by_activation_pattern(self, model_and_circuits):
         """Subcircuits with same node_masks should be deduplicated."""
@@ -99,7 +99,7 @@ class TestFilterSubcircuits:
 
         # Result should have at most one subcircuit per unique node_masks pattern
         seen_patterns = set()
-        for idx in result:
+        for idx in result.indices:
             pattern = tuple(tuple(m.tolist()) for m in circuits[idx].node_masks)
             assert pattern not in seen_patterns, f"Duplicate pattern found at idx {idx}"
             seen_patterns.add(pattern)
@@ -123,7 +123,7 @@ class TestFilterSubcircuits:
         result = filter_subcircuits(constraints, metrics, circuits, structures, max_subcircuits=5)
 
         # First result should be the one with highest accuracy
-        assert result[0] == 0  # idx 0 has accuracy 0.99
+        assert result.indices[0] == 0  # idx 0 has accuracy 0.99
 
     def test_max_subcircuits_limit(self, model_and_circuits):
         """Should return at most max_subcircuits."""
@@ -137,9 +137,15 @@ class TestFilterSubcircuits:
 
         for max_sc in [1, 2, 3, 5]:
             result = filter_subcircuits(
-                constraints, metrics, circuits, structures, max_subcircuits=max_sc
+                constraints,
+                metrics,
+                circuits,
+                structures,
+                min_subcircuits=1,
+                max_subcircuits=max_sc,
+                min_non_subset=min(max_sc, 2),
             )
-            assert len(result) <= max_sc
+            assert len(result.indices) <= max_sc
 
     def test_diversity_selection(self, model_and_circuits):
         """Ties should be resolved by picking less overlapping subcircuits."""
@@ -157,9 +163,9 @@ class TestFilterSubcircuits:
         )
 
         # Selected subcircuits should have some diversity (not all identical)
-        if len(result) > 1:
+        if len(result.indices) > 1:
             # Check that not all selected are from same pattern
-            patterns = [tuple(tuple(m.tolist()) for m in circuits[idx].node_masks) for idx in result]
+            patterns = [tuple(tuple(m.tolist()) for m in circuits[idx].node_masks) for idx in result.indices]
             # At least first one should be different from last (if diverse)
             # (This is a weak check - just verifying diversity logic runs)
 
@@ -174,8 +180,8 @@ class TestFilterSubcircuits:
         ]
 
         result = filter_subcircuits(constraints, metrics, circuits, structures)
-        # 1 - 0.99 = 0.01 > 0, so none pass
-        assert len(result) == 0
+        # 1 - 0.99 = 0.01 > 0, so none pass threshold
+        assert result.n_passing == 0
 
     def test_returns_indices(self, model_and_circuits):
         """Result should be list of integer indices."""
@@ -189,8 +195,8 @@ class TestFilterSubcircuits:
 
         result = filter_subcircuits(constraints, metrics, circuits, structures)
 
-        assert isinstance(result, list)
-        for idx in result:
+        assert isinstance(result.indices, list)
+        for idx in result.indices:
             assert isinstance(idx, int)
             assert 0 <= idx < len(circuits)
 

@@ -42,6 +42,7 @@ def calculate_statistics(
     out_circuit_effects: CircuitInterventionEffects,
     counterfactual_effects: list[CounterfactualEffect],
     x: torch.Tensor = None,
+    store_samples: bool = True,
 ) -> InterventionStatistics:
     """
     Compute statistics from intervention effects.
@@ -51,17 +52,22 @@ def calculate_statistics(
         out_circuit_effects: Effects from out-circuit interventions
         counterfactual_effects: List of CounterfactualEffect
         x: Input tensor [N, input_dim] - used to track base_input per sample
+        store_samples: If False, omits raw per-intervention sample records
 
     Returns:
         InterventionStatistics with all computed statistics including sample counts
     """
-    in_stats, in_sims = _compute_patch_statistics(in_circuit_effects.in_distribution, x=x)
-    in_stats_ood, in_sims_ood = _compute_patch_statistics(
-        in_circuit_effects.out_distribution, x=x
+    in_stats, in_sims = _compute_patch_statistics(
+        in_circuit_effects.in_distribution, x=x, store_samples=store_samples
     )
-    out_stats, out_sims = _compute_patch_statistics(out_circuit_effects.in_distribution, x=x)
+    in_stats_ood, in_sims_ood = _compute_patch_statistics(
+        in_circuit_effects.out_distribution, x=x, store_samples=store_samples
+    )
+    out_stats, out_sims = _compute_patch_statistics(
+        out_circuit_effects.in_distribution, x=x, store_samples=store_samples
+    )
     out_stats_ood, out_sims_ood = _compute_patch_statistics(
-        out_circuit_effects.out_distribution, x=x
+        out_circuit_effects.out_distribution, x=x, store_samples=store_samples
     )
 
     mean_in_sim = float(np.mean(in_sims)) if in_sims else 0.0
@@ -103,6 +109,8 @@ def calculate_faithfulness_metrics(
     counterfactual_pairs: list[CleanCorruptedPair],
     config: FaithfulnessConfig = None,
     device: str = "cpu",
+    circuit=None,
+    precomputed_obs=None,
 ) -> FaithfulnessMetrics:
     """
     Calculate comprehensive faithfulness metrics for a subcircuit.
@@ -152,9 +160,18 @@ def calculate_faithfulness_metrics(
                 full_model=model,
                 n_samples_per_base=200,
                 device=device,
+                precomputed=precomputed_obs,
+                store_activations=config.store_raw_samples,
             )
     else:
         print("[SKIP] Observational analysis")
+
+    use_edge_cf = (
+        getattr(config, "counterfactual_patching_mode", "edge") == "edge"
+        and circuit is not None
+        and getattr(circuit, "edge_masks", None) is not None
+    )
+    active_patching_mode = "edge" if use_edge_cf else "node"
 
     # ===== Helper: Build CounterfactualEffect from intervention =====
     def _build_effect(
@@ -164,32 +181,43 @@ def calculate_faithfulness_metrics(
         experiment_type: str,
         score_type: str,
     ) -> CounterfactualEffect:
-        """Build a CounterfactualEffect from intervention results."""
-        # Convert logits to bits for scoring (user requested bit comparison, not logit)
-        y_clean_bit = logits_to_binary(pair.y_clean).mean().item()
-        y_corrupted_bit = logits_to_binary(pair.y_corrupted).mean().item()
-        y_intervened_bit = logits_to_binary(y_intervened).mean().item()
+        """Build a CounterfactualEffect with both bit and continuous logit scores."""
+        y_clean_logit = float(pair.y_clean.reshape(-1)[0].item())
+        y_corrupted_logit = float(pair.y_corrupted.reshape(-1)[0].item())
+        y_intervened_logit = float(y_intervened.reshape(-1)[0].item())
 
-        # Compute the appropriate score based on experiment type (using bits)
+        y_clean_bit = float(logits_to_binary(pair.y_clean).reshape(-1)[0].item())
+        y_corrupted_bit = float(logits_to_binary(pair.y_corrupted).reshape(-1)[0].item())
+        y_intervened_bit = float(logits_to_binary(y_intervened).reshape(-1)[0].item())
+
+        # Compute both bit score and continuous clamped logit score
         if score_type == "sufficiency":
-            # Denoise in-circuit: recovery
             faith_score = compute_sufficiency_score(
                 y_intervened_bit, y_clean_bit, y_corrupted_bit
             )
+            logit_score = compute_sufficiency_score(
+                y_intervened_logit, y_clean_logit, y_corrupted_logit, clamp=True
+            )
         elif score_type == "completeness":
-            # Denoise out-circuit: 1 - recovery = disruption
             faith_score = compute_completeness_score(
                 y_intervened_bit, y_clean_bit, y_corrupted_bit
             )
+            logit_score = compute_completeness_score(
+                y_intervened_logit, y_clean_logit, y_corrupted_logit, clamp=True
+            )
         elif score_type == "necessity":
-            # Noise in-circuit: disruption
             faith_score = compute_necessity_score(
                 y_intervened_bit, y_clean_bit, y_corrupted_bit
             )
+            logit_score = compute_necessity_score(
+                y_intervened_logit, y_clean_logit, y_corrupted_logit, clamp=True
+            )
         elif score_type == "independence":
-            # Noise out-circuit: 1 - disruption = recovery
             faith_score = compute_independence_score(
                 y_intervened_bit, y_clean_bit, y_corrupted_bit
+            )
+            logit_score = compute_independence_score(
+                y_intervened_logit, y_clean_logit, y_corrupted_logit, clamp=True
             )
         else:
             raise ValueError(f"Unknown score_type: {score_type}")
@@ -197,25 +225,31 @@ def calculate_faithfulness_metrics(
         # Check if output bit matches corrupted bit
         output_changed = y_intervened_bit == y_corrupted_bit
 
-        # LAZY SERIALIZATION: Store tensors directly, convert to lists in to_dict()
-        # Move to CPU but don't call .tolist() - that happens lazily during serialization
-        clean_acts = [a.squeeze(0).cpu() for a in pair.act_clean]  # tensors
-        corrupted_acts = [a.squeeze(0).cpu() for a in pair.act_corrupted]  # tensors
-        intervened_acts_cpu = [a.squeeze(0).cpu() for a in intervened_acts]  # tensors
+        if config.store_raw_samples:
+            clean_acts = [a.squeeze(0).cpu() for a in pair.act_clean]
+            corrupted_acts = [a.squeeze(0).cpu() for a in pair.act_corrupted]
+            intervened_acts_cpu = [a.squeeze(0).cpu() for a in intervened_acts]
+        else:
+            clean_acts, corrupted_acts, intervened_acts_cpu = [], [], []
 
         return CounterfactualEffect(
             faithfulness_score=faith_score,
             experiment_type=experiment_type,
             score_type=score_type,
-            clean_input=pair.x_clean.cpu().flatten(),  # tensor, converted lazily
-            corrupted_input=pair.x_corrupted.cpu().flatten(),  # tensor, converted lazily
+            clean_input=pair.x_clean.cpu().flatten(),
+            corrupted_input=pair.x_corrupted.cpu().flatten(),
             expected_clean_output=y_clean_bit,
             expected_corrupted_output=y_corrupted_bit,
             actual_output=y_intervened_bit,
+            logit_score=logit_score,
+            expected_clean_logit=y_clean_logit,
+            expected_corrupted_logit=y_corrupted_logit,
+            actual_logit=y_intervened_logit,
+            patching_mode=active_patching_mode,
             output_changed_to_corrupted=output_changed,
-            clean_activations=clean_acts,  # tensors, converted lazily
-            corrupted_activations=corrupted_acts,  # tensors, converted lazily
-            intervened_activations=intervened_acts_cpu,  # tensors, converted lazily
+            clean_activations=clean_acts,
+            corrupted_activations=corrupted_acts,
+            intervened_activations=intervened_acts_cpu,
         )
 
     # ===== BATCHED NOISING: Run clean inputs, patch with corrupted activations =====
@@ -344,6 +378,7 @@ def calculate_faithfulness_metrics(
                     False,
                     device,
                     in_distribution_value_range,
+                    store_activations=config.store_raw_samples,
                 )
                 in_circuit_effects.out_distribution = calculate_patches_causal_effect(
                     structure.in_patches,
@@ -354,6 +389,7 @@ def calculate_faithfulness_metrics(
                     False,
                     device,
                     out_distribution_value_range,
+                    store_activations=config.store_raw_samples,
                 )
 
         with traced("interventional_out_circuit", n_patches=len(structure.out_patches) if structure.out_patches else 0):
@@ -367,6 +403,7 @@ def calculate_faithfulness_metrics(
                     True,
                     device,
                     in_distribution_value_range,
+                    store_activations=config.store_raw_samples,
                 )
                 out_circuit_effects.out_distribution = calculate_patches_causal_effect(
                     structure.out_patches,
@@ -377,9 +414,74 @@ def calculate_faithfulness_metrics(
                     True,
                     device,
                     out_distribution_value_range,
+                    store_activations=config.store_raw_samples,
                 )
     else:
         print("[SKIP] Interventional analysis")
+
+    # ===== BATCHED EDGE-LEVEL COUNTERFACTUAL PATCHING =====
+    def compute_edge_cf_effects_batched(
+        pairs: list[CleanCorruptedPair],
+        experiment_type: str,  # "denoising" or "noising"
+        patch_in_circuit: bool,
+        score_type: str,
+    ) -> list[CounterfactualEffect]:
+        """Edge-level counterfactual patching that distinguishes edge variants."""
+        if not pairs or circuit is None or not circuit.edge_masks:
+            return []
+
+        edge_masks = circuit.edge_masks
+        if patch_in_circuit:
+            has_edges = any(bool(np.any(np.asarray(m) != 0)) for m in edge_masks)
+        else:
+            has_edges = any(bool(np.any(np.asarray(m) == 0)) for m in edge_masks)
+        if not has_edges:
+            return []
+
+        # Causal-scrubbing / ACDC edge-circuit partition:
+        # - Denoise IN (sufficiency) & Noise OUT (independence):
+        #     propagate circuit C on clean inputs, clamp complement edges to corrupted acts.
+        # - Noise IN (necessity) & Denoise OUT (completeness):
+        #     propagate circuit C on corrupted inputs, clamp complement edges to clean acts.
+        circuit_on_clean = (experiment_type == "denoising" and patch_in_circuit) or (
+            experiment_type == "noising" and not patch_in_circuit
+        )
+        n_layers = len(pairs[0].act_clean)
+        if circuit_on_clean:
+            x_fg = torch.cat([pair.x_clean for pair in pairs], dim=0)
+            batched_bg_acts = [
+                torch.cat([pair.act_corrupted[layer] for pair in pairs], dim=0)
+                for layer in range(n_layers)
+            ]
+        else:
+            x_fg = torch.cat([pair.x_corrupted for pair in pairs], dim=0)
+            batched_bg_acts = [
+                torch.cat([pair.act_clean[layer] for pair in pairs], dim=0)
+                for layer in range(n_layers)
+            ]
+
+        with torch.inference_mode():
+            intervened_acts_batch = model.forward_edge_patched(
+                x_fg,
+                batched_bg_acts,
+                edge_masks,
+                return_activations=True,
+            )
+            y_intervened_batch = intervened_acts_batch[-1]
+
+        intervened_acts_cpu = [a.cpu() for a in intervened_acts_batch]
+        y_intervened_cpu = y_intervened_batch.cpu()
+
+        return [
+            _build_effect(
+                pair,
+                y_intervened_cpu[i : i + 1],
+                [a[i : i + 1] for a in intervened_acts_cpu],
+                experiment_type,
+                score_type,
+            )
+            for i, pair in enumerate(pairs)
+        ]
 
     # ===== 2x2 Counterfactual Analysis (BATCHED) =====
     sufficiency_effects = []
@@ -389,21 +491,35 @@ def calculate_faithfulness_metrics(
 
     if not config.skip_counterfactual:
         with traced("counterfactual_2x2_batched", n_pairs=len(counterfactual_pairs)):
-            # Denoising experiments (run corrupted, patch with clean)
-            sufficiency_effects = compute_denoising_effects_batched(
-                structure.in_circuit, counterfactual_pairs, "sufficiency"
-            )
-            completeness_effects = compute_denoising_effects_batched(
-                structure.out_circuit, counterfactual_pairs, "completeness"
-            )
+            if use_edge_cf:
+                sufficiency_effects = compute_edge_cf_effects_batched(
+                    counterfactual_pairs, "denoising", True, "sufficiency"
+                )
+                completeness_effects = compute_edge_cf_effects_batched(
+                    counterfactual_pairs, "denoising", False, "completeness"
+                )
+                necessity_effects = compute_edge_cf_effects_batched(
+                    counterfactual_pairs, "noising", True, "necessity"
+                )
+                independence_effects = compute_edge_cf_effects_batched(
+                    counterfactual_pairs, "noising", False, "independence"
+                )
+            else:
+                # Denoising experiments (run corrupted, patch with clean)
+                sufficiency_effects = compute_denoising_effects_batched(
+                    structure.in_circuit, counterfactual_pairs, "sufficiency"
+                )
+                completeness_effects = compute_denoising_effects_batched(
+                    structure.out_circuit, counterfactual_pairs, "completeness"
+                )
 
-            # Noising experiments (run clean, patch with corrupted)
-            necessity_effects = compute_noising_effects_batched(
-                structure.in_circuit, counterfactual_pairs, "necessity"
-            )
-            independence_effects = compute_noising_effects_batched(
-                structure.out_circuit, counterfactual_pairs, "independence"
-            )
+                # Noising experiments (run clean, patch with corrupted)
+                necessity_effects = compute_noising_effects_batched(
+                    structure.in_circuit, counterfactual_pairs, "necessity"
+                )
+                independence_effects = compute_noising_effects_batched(
+                    structure.out_circuit, counterfactual_pairs, "independence"
+                )
     else:
         print("[SKIP] Counterfactual analysis")
 
@@ -416,24 +532,51 @@ def calculate_faithfulness_metrics(
     )
 
     stats = calculate_statistics(
-        in_circuit_effects, out_circuit_effects, all_counterfactual_effects, x=x
+        in_circuit_effects,
+        out_circuit_effects,
+        all_counterfactual_effects,
+        x=x,
+        store_samples=config.store_raw_samples,
     )
 
-    # Compute mean scores for each experiment type
-    def _mean_score(effects: list[CounterfactualEffect]) -> float:
+    # Availability-aware mean scores: None when patch list is empty (e.g., full model out_circuit)
+    def _mean_score_opt(effects: list[CounterfactualEffect], attr: str = "faithfulness_score") -> float | None:
         if not effects:
-            return 0.0
-        return float(np.mean([e.faithfulness_score for e in effects]))
+            return None
+        return float(np.mean([getattr(e, attr) for e in effects]))
 
-    mean_sufficiency = _mean_score(sufficiency_effects)
-    mean_completeness = _mean_score(completeness_effects)
-    mean_necessity = _mean_score(necessity_effects)
-    mean_independence = _mean_score(independence_effects)
+    cf_component_scores = {
+        "sufficiency": _mean_score_opt(sufficiency_effects, "faithfulness_score"),
+        "completeness": _mean_score_opt(completeness_effects, "faithfulness_score"),
+        "necessity": _mean_score_opt(necessity_effects, "faithfulness_score"),
+        "independence": _mean_score_opt(independence_effects, "faithfulness_score"),
+    }
+    cf_logit_components = {
+        "sufficiency": _mean_score_opt(sufficiency_effects, "logit_score"),
+        "completeness": _mean_score_opt(completeness_effects, "logit_score"),
+        "necessity": _mean_score_opt(necessity_effects, "logit_score"),
+        "independence": _mean_score_opt(independence_effects, "logit_score"),
+    }
 
-    # Overall counterfactual: average of all 4 scores
+    mean_sufficiency = cf_component_scores["sufficiency"] or 0.0
+    mean_completeness = cf_component_scores["completeness"] or 0.0
+    mean_necessity = cf_component_scores["necessity"] or 0.0
+    mean_independence = cf_component_scores["independence"] or 0.0
+
+    logit_sufficiency = cf_logit_components["sufficiency"] or 0.0
+    logit_completeness = cf_logit_components["completeness"] or 0.0
+    logit_necessity = cf_logit_components["necessity"] or 0.0
+    logit_independence = cf_logit_components["independence"] or 0.0
+
+    available_cf = [s for s in cf_component_scores.values() if s is not None]
+    available_cf_logit = [s for s in cf_logit_components.values() if s is not None]
+    cf_n_averaged = len(available_cf)
     overall_counterfactual = (
-        mean_sufficiency + mean_completeness + mean_necessity + mean_independence
-    ) / 4.0
+        float(np.mean(available_cf)) if available_cf else 0.0
+    )
+    overall_counterfactual_logit = (
+        float(np.mean(available_cf_logit)) if available_cf_logit else 0.0
+    )
 
     # Build nested metrics with availability-aware averaging
     # Only average components that have data (n > 0)
@@ -481,6 +624,15 @@ def calculate_faithfulness_metrics(
         mean_completeness=mean_completeness,
         mean_necessity=mean_necessity,
         mean_independence=mean_independence,
+        logit_sufficiency=logit_sufficiency,
+        logit_completeness=logit_completeness,
+        logit_necessity=logit_necessity,
+        logit_independence=logit_independence,
+        overall_counterfactual_logit=overall_counterfactual_logit,
+        patching_mode=active_patching_mode,
+        pair_mode=getattr(config, "counterfactual_pair_mode", "asymmetric"),
+        component_scores=cf_component_scores,
+        n_components_averaged=cf_n_averaged,
         overall_counterfactual=overall_counterfactual,
     )
 

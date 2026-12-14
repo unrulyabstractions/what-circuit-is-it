@@ -103,3 +103,29 @@ Running log of output verification. Every entry: WHAT, HOW verified, RESULT
   `XOR/node34/circuit.png` (hidden layer 1: 2/3 nodes active; hidden layer 2:
   3/3). Both render correctly. RESULT: these two VERIFIED; remaining ~1210 PNGs
   spot-checked only via these samples, individually UNVERIFIED.
+
+
+## 2026-12-14 — Fixes, Performance Optimizations & LessWrong Reruns
+
+- **Core bug & identifiability fixes implemented**:
+  1. `src/model/mlp.py`: Fixed off-by-one final-layer activation (`idx < n_linear_layers - 1`, previously applied `tanh`/activation to output logits on fast path `model(x)` while `return_activations=True` did not, flooring BCE at `~0.327` and saturating probabilities at `0.73/0.27`); fixed double-applied neuron patches (`+2v`/`v^2`) and caller `x` mutation in `MLP.forward`; added causal-scrubbing/ACDC `MLP.forward_edge_patched`; added optional `zero_disconnected_biases` to `separate_subcircuit`.
+  2. `src/analysis/counterfactual.py` & `src/analysis/faithfulness.py` & `src/analysis/scoring.py` & `src/viz/export.py`: Default `pair_mode="asymmetric"` (clean `y=1`, corrupt `y=0`, decoupling necessity from sufficiency; legacy `"swap_closed"` kept via `--pair-mode`); default `counterfactual_patching_mode="edge"` (distinguishes edge variants sharing a node mask); continuous clamped `[0,1]` `logit_score` alongside bit scores; ground-truth mismatch warning/error; availability-aware averaging excluding empty patch sets (`None`) while preserving legitimate `0.0` scores.
+  3. `src/analysis/identifiability.py` & `src/circuit/enumeration.py` & `src/trial/gate_analysis.py`: Added `compute_canonical_margin` (`min_margin`, `strict_perfect`), `check_strong_non_degeneracy`, `group_contribution_equivalence` (`ContributionEquiv` / `ScaledContributionEquiv`), and `allow_bias_only` edge enumeration.
+  4. **Optimizations**: Direct in-memory tensor batching & reused logits in `train_loop.py`; single-pass vectorized `epiplexity.py:phase2_evaluate_final`; vectorized `perturbations.py` + gate-shared `precompute_observational_batch`; vectorized `interventional.py` + `store_raw_samples=(viz > 0)`; O(1) bitmask edge variant selection; compact JSON for `metrics.json`/`samples.json`; eliminated duplicate `build_trial_settings` in `main.py`; cached source lists & `zero_grad(set_to_none=True)` in `vpd_core.py`.
+- **Tests (`pytest tests/ -q`)**: Repaired 4 stale test suites and added `tests/test_fixes_and_invariants.py`. **110 passed, 0 failed in 1.36 s**. RESULT: VERIFIED.
+- **Benchmark (`--train-noise 0.2 --viz 0`, apples-to-apples before vs. after)**:
+  - Full run wall clock: `17.72 s -> 3.57 s` (**4.97× faster**).
+  - Training: `8,963 ms (172.4 ms/ep) -> 2,636 ms (19.2 ms/ep)` (**8.96× faster/epoch**, **3.40×** total while reaching `9.13×` lower BCE loss `0.3267 -> 0.0358`).
+  - Epiplexity: `779 ms -> 51 ms` (**15.3×**); Faithfulness: `1,528 ms -> 68 ms` (**22.5×**); Post-trial save+reload: `5,956 ms -> 145 ms` (**41.1×**).
+  - Disk footprint: `214 MiB -> 3.7 MiB` (**57.5× smaller**); `metrics.json`: `125.6 MiB -> 0.99 MiB` (**127.1×**); Peak RAM: `1,155 MB -> 497.9 MB` (**2.3×**). RESULT: VERIFIED.
+- **LessWrong Scenario A (`runs/lw_scenarioA_fixed`, `noise=0.2`, `--viz 2`)**:
+  - Full model: `test_acc=0.9889`, canonical logits `[-8.06, +6.59, +7.26, -6.36]`, `min_margin=6.364`. `decision_boundary.png` and `node44/all/circuit.png` inspected visually (crisp orthogonal XOR cross, `1.00/0.00` corners).
+  - Only **1/48** proper node pattern (`#44`, `111|110`, `min_margin=2.200`, `strict_perfect=True`, `StronglyNonDegenerate=True`, 1 contribution class) reaches 100% canonical accuracy.
+  - Edge patching separates variants of `#44`: `all` (`CF=0.50`, `logit=0.722`) vs `2_22529` (`CF=0.75`, `suff=0.50, nec=1.00, comp=1.00, ind=0.50`, `logit=0.745`); across all 625 connected variants of `#44`, `asym+edge` yields 8 BIT / 402 LOGIT distinct tuples vs 1 / 1 for legacy node mode. RESULT: VERIFIED.
+- **LessWrong Scenario B (`runs/lw_scenarioB_fixed`, `noise=0.001`, `--viz 2`)**:
+  - Full model: `test_acc=1.000`, canonical logits `[-4.02, +3.40, +7.64, -3.84]`, `min_margin=3.403`. `decision_boundary.png` (diagonal pinched stripe, `0.97/1.00/0.02/0.02`) and `node18/all/circuit.png` inspected visually.
+  - **5/48** proper node patterns (`#41, #20, #46, #18, #34`) reach 100% canonical accuracy; all 5 are `strict_perfect`, `StronglyNonDegenerate`, and form **5 distinct contribution-equivalence classes** even up to positive rescaling.
+  - `allow_bias_only=True` reveals bias-only perfect edge masks strictly sparser than any connected mask (8 vs 9–10 edges on `#41 [18], #20 [13], #34 [7], #46 [7]`), all broken by `zero_disconnected_biases=True`. RESULT: VERIFIED.
+- **VPD recovery (`runs/lw_scenarioA_fixed/vpd_recovery/{vpd,spd_ablation,vpd_imp01}/recovery.json`, `runs/lw_scenarioB_fixed/vpd_recovery/vpd/recovery.json`)**:
+  - At default `--imp 3e-3`: adversarial gap replicates (`recon_mse/pgd`: `0.0066–0.0101` VPD vs `0.168–4.622` SPD ablation; ScenB VPD `0.0071–0.0112`), but because fixed unbounded logits have ~36× larger MSE scale than old `tanh`-clamped logits, `l0/total` remains `21.7–23.4 / 24`.
+  - At scale-matched `--imp 0.1` (`vpd_imp01`): sparsity and per-input case analysis return (`l0/total = 10.2–12.1 / 24`, `(0,0)` bias-only L1 in 3/3 seeds, per-input patterns `#34, #41, #20, #6`, union mask still full `[[1,1,1],[1,1,1]]` in 3/3 seeds, `recon_mse/pgd = 0.79–1.00`). RESULT: VERIFIED.

@@ -62,11 +62,14 @@ class MLP(nn.Module):
         self.gate_names = gate_names
 
         # Activation on all layers EXCEPT the last linear (final head outputs logits)
+        # Note: zip(layer_sizes, layer_sizes[1:]) has len(layer_sizes) - 1 linear layers
+        # with indices 0 .. len(layer_sizes) - 2, so the last linear layer is idx == len - 2.
+        n_linear_layers = len(self.layer_sizes) - 1
         self.layers = nn.ModuleList(
             nn.Sequential(
                 nn.Linear(in_size, out_size),
                 ACTIVATION_FUNCTIONS[activation]()
-                if idx < (len(self.layer_sizes) - 1)
+                if idx < (n_linear_layers - 1)
                 else nn.Identity(),
             )
             for idx, (in_size, out_size) in enumerate(
@@ -158,9 +161,12 @@ class MLP(nn.Module):
             intervention.group_edge_by_layer() if intervention is not None else {}
         )
 
-        # Apply neuron patches that target current activation h^{(0)} (the input)
+        # Apply neuron patches that target input activation h^{(0)} exactly once
+        # Clone x first so in-place patching never mutates the caller's input tensor
         if 0 in neuron_by_layer:
-            x = self._apply_neuron_patches_inplace(x, neuron_by_layer[0])
+            x = self._apply_neuron_patches_inplace(x.clone(), neuron_by_layer[0])
+            if return_activations:
+                activations[0] = x.detach()
 
         for i, layer in enumerate(self.layers):
             lin, act = layer[0], layer[1]
@@ -170,25 +176,65 @@ class MLP(nn.Module):
             if i in edge_by_layer:
                 Weff = self._apply_edge_patches(Weff, edge_by_layer[i])
 
-            # Also apply any neuron patches that target the current activation h^{(i)}
-            if i in neuron_by_layer:
-                x = self._apply_neuron_patches_inplace(x, neuron_by_layer[i])
-
-            # Linear + activation
+            # Linear + activation (final head outputs unconstrained logits)
             z = F.linear(x, Weff, lin.bias)
             x = act(z) if i < (self.num_layers - 1) else z
 
-            # Apply new Intervention neuron patches at h^{(i+1)}
+            # Apply neuron patches at h^{(i+1)} exactly once (never re-applied next step)
             if (i + 1) in neuron_by_layer:
                 x = self._apply_neuron_patches_inplace(x, neuron_by_layer[i + 1])
 
-            # Store activations AFTER patches are applied (so viz shows patched values)
+            # Store activations AFTER patches are applied (matches what enters layer i+1)
             if return_activations:
                 activations.append(x.detach())
 
         if return_activations:
             return activations
         return x
+
+    def forward_edge_patched(
+        self,
+        x_fg: torch.Tensor,
+        bg_activations: list[torch.Tensor],
+        edge_masks: list[Any],
+        return_activations: bool = False,
+    ):
+        """Causal-scrubbing / ACDC edge-circuit counterfactual forward pass.
+
+        Propagates activations from `x_fg` strictly along kept edges `M_i`, while
+        clamping all complement edges `(1 - M_i)` to the cached `bg_activations`:
+            z_i = (W_i * M_i) @ h_i + (W_i * (1 - M_i)) @ h_bg^{(i)} + b_i
+                = F.linear(h_bg^{(i)}, W_i, b_i) + F.linear(h_i - h_bg^{(i)}, W_i * M_i)
+
+        Unlike node-only patching, this:
+        - Strictly distinguishes edge variants sharing the same node mask.
+        - Never teleports source activations past cut upstream edges.
+        - Never leaks foreground signal through excluded (out-circuit) edges.
+        """
+        h = x_fg
+        activations = [h.detach()] if return_activations else None
+
+        for i, layer in enumerate(self.layers):
+            lin, act = layer[0], layer[1]
+            W = lin.weight
+            mask = edge_masks[i]
+            if not isinstance(mask, torch.Tensor):
+                mask = torch.as_tensor(mask, dtype=W.dtype, device=W.device)
+            else:
+                mask = mask.to(dtype=W.dtype, device=W.device)
+            if mask.shape[0] > W.shape[0]:
+                mask = mask[: W.shape[0], :]
+
+            h_bg = bg_activations[i].to(device=h.device, dtype=h.dtype)
+            z = F.linear(h_bg, W, lin.bias) + F.linear(h - h_bg, W * mask, None)
+            h = act(z) if i < (self.num_layers - 1) else z
+
+            if return_activations:
+                activations.append(h.detach())
+
+        if return_activations:
+            return activations
+        return h
 
     def get_states(self, x, states: dict[Any, Any]) -> dict[Any, torch.Tensor]:
         """
@@ -503,13 +549,21 @@ class MLP(nn.Module):
 
         return separate_models
 
-    def separate_subcircuit(self, circuit: "Circuit", gate_idx: int = 0) -> "MLP":
+    def separate_subcircuit(
+        self,
+        circuit: "Circuit",
+        gate_idx: int = 0,
+        zero_disconnected_biases: bool = False,
+    ) -> "MLP":
         """
         Create a new MLP with the circuit's masked edges zeroed out.
 
         Args:
             circuit: Circuit object with edge_masks defining which connections to keep
             gate_idx: Which output gate this subcircuit is for (used to slice last edge_mask)
+            zero_disconnected_biases: If True, also zero the bias of any hidden neuron
+                whose incoming edges are all masked out (so disconnected hidden neurons
+                do not emit a constant `u_i * act(b_i)` bias term).
 
         Returns:
             New MLP with masked weights set to zero
@@ -519,22 +573,26 @@ class MLP(nn.Module):
 
         # Apply edge masks: zero out weights where mask is 0
         with torch.no_grad():
+            n_edge_layers = len(circuit.edge_masks)
             for layer_idx, edge_mask in enumerate(circuit.edge_masks):
                 linear = submodel.layers[layer_idx][0]
                 mask_arr = edge_mask
 
                 # If this is the last layer and the mask has more outputs than the model,
                 # slice the mask to match the model's output size
-                if layer_idx == len(circuit.edge_masks) - 1:
+                if layer_idx == n_edge_layers - 1:
                     expected_out = linear.weight.shape[0]
                     if mask_arr.shape[0] > expected_out:
                         # Slice to get this gate's mask
                         mask_arr = mask_arr[gate_idx : gate_idx + expected_out, :]
 
-                mask_tensor = torch.tensor(
+                mask_tensor = torch.as_tensor(
                     mask_arr, dtype=linear.weight.dtype, device=linear.weight.device
                 )
                 linear.weight.mul_(mask_tensor)
+                if zero_disconnected_biases and layer_idx < n_edge_layers - 1 and linear.bias is not None:
+                    has_incoming = (mask_tensor.abs().sum(dim=1) > 0).to(linear.bias.dtype)
+                    linear.bias.mul_(has_incoming)
 
         return submodel
 

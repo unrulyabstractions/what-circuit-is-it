@@ -553,9 +553,10 @@ def batch_compute_canonical_accuracy(
     ground_truth_fn=None,
     eval_device: str | None = None,
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
-) -> np.ndarray:
+    return_margins: bool = False,
+):
     """
-    Compute accuracy on canonical inputs (e.g., 4 inputs for 2-input gates).
+    Compute accuracy (and optionally minimum signed logit margin) on canonical inputs.
 
     Args:
         model: The full trained model
@@ -565,9 +566,11 @@ def batch_compute_canonical_accuracy(
         ground_truth_fn: Function(input_tensor) -> expected_output (0 or 1)
         eval_device: Device to run evaluation on
         max_batch_size: Maximum circuits per batch
+        return_margins: If True, return `(accuracies, min_margins)` where
+            `min_margins[c] = min_x sign(g(x)) * logit_c(x)`.
 
     Returns:
-        Array of accuracies (one per circuit), computed on canonical inputs only
+        Array of accuracies (or tuple `(accuracies, min_margins)` if `return_margins=True`).
     """
     device = eval_device if eval_device is not None else model.device
     n_circuits = len(circuits)
@@ -605,6 +608,12 @@ def batch_compute_canonical_accuracy(
     # Accuracy per circuit
     matches = (bit_circuits == bit_target).float()  # [n_circuits, 4, 1]
     accuracies = matches.mean(dim=(1, 2)).cpu().numpy()  # [n_circuits]
+
+    if return_margins:
+        signs = torch.where(bit_target > 0.5, 1.0, -1.0)
+        signed_margins = signs * y_circuits
+        min_margins = signed_margins.amin(dim=(1, 2)).cpu().numpy()
+        return accuracies, min_margins
 
     return accuracies
 
@@ -675,15 +684,24 @@ def _find_top_variants(
     """
     n_variants = end_idx - start_idx
 
-    # Find the all-edges variant (maximum edge count)
-    max_edge_count = -1
-    all_edges_local_idx = -1
-    for local_idx, circuit in enumerate(edge_variants):
-        edge_count = sum(m.sum() for m in circuit.edge_masks)
-        if edge_count > max_edge_count:
-            max_edge_count = edge_count
-            all_edges_local_idx = local_idx
+    # Precompute integer bitmasks & edge sparsities once (avoids O(V^2) numpy calls)
+    total_edge_slots = sum(m.size for m in edge_variants[0].edge_masks) if edge_variants else 1
+    edge_counts = [int(sum(m.sum() for m in c.edge_masks)) for c in edge_variants]
+    edge_sparsities = [(total_edge_slots - cnt) / total_edge_slots for cnt in edge_counts]
+    edge_bitmasks = []
+    for c in edge_variants:
+        bits = 0
+        shift = 0
+        for m in c.edge_masks:
+            flat = m.reshape(-1)
+            for v in flat:
+                if v:
+                    bits |= 1 << shift
+                shift += 1
+        edge_bitmasks.append(bits)
 
+    # Find the all-edges variant (maximum edge count)
+    all_edges_local_idx = int(np.argmax(edge_counts))
     all_edges_global_idx = start_idx + all_edges_local_idx
 
     # Build list of (score, global_idx, local_idx, is_all_edges) for sorting
@@ -692,12 +710,10 @@ def _find_top_variants(
     for global_idx in range(start_idx, end_idx):
         local_idx = global_idx - start_idx
         is_all = (local_idx == all_edges_local_idx)
-        # Score: (bit_similarity DESC, accuracy DESC, edge_sparsity DESC)
-        # Negate for ascending sort
         score = (
             -bit_sims[global_idx],
             -accs[global_idx],
-            -edge_variants[local_idx].sparsity()[1],
+            -edge_sparsities[local_idx],
         )
         entry = (score, global_idx, local_idx, is_all)
         scored_variants.append(entry)
@@ -708,25 +724,24 @@ def _find_top_variants(
     scored_variants.sort(key=lambda x: x[0])
     scored_pruned.sort(key=lambda x: x[0])
 
-    def is_non_subset(candidate: "Circuit", existing: list["Circuit"]) -> bool:
-        """Check if candidate has no subset relationship with existing circuits."""
-        if not existing:
-            return True
-        for other in existing:
-            metrics = candidate.overlap_metrics(other)
-            if metrics["is_subset"] or metrics["is_superset"]:
+    def is_non_subset_idx(cand_idx: int, existing_indices: list[int]) -> bool:
+        """O(1) bitwise check: no subset or superset edge relation with existing."""
+        cb = edge_bitmasks[cand_idx]
+        for oi in existing_indices:
+            ob = edge_bitmasks[oi]
+            if (cb & ob) == cb or (cb & ob) == ob:
                 return False
         return True
 
     def count_subset_relations_among_pruned(local_idx: int) -> int:
         """Count how many other PRUNED variants this one has subset relations with."""
+        cb = edge_bitmasks[local_idx]
         count = 0
-        circuit = edge_variants[local_idx]
-        for other_local_idx in range(len(edge_variants)):
+        for other_local_idx, ob in enumerate(edge_bitmasks):
             if other_local_idx == local_idx or other_local_idx == all_edges_local_idx:
-                continue  # Skip self and all-edges variant
-            metrics = circuit.overlap_metrics(edge_variants[other_local_idx])
-            if metrics["is_subset"] or metrics["is_superset"]:
+                continue
+            inter = cb & ob
+            if inter == cb or inter == ob:
                 count += 1
         return count
 
@@ -737,7 +752,7 @@ def _find_top_variants(
 
     # Always start with the all-edges variant
     all_edges_entry = (
-        (-bit_sims[all_edges_global_idx], -accs[all_edges_global_idx], -edge_variants[all_edges_local_idx].sparsity()[1]),
+        (-bit_sims[all_edges_global_idx], -accs[all_edges_global_idx], -edge_sparsities[all_edges_local_idx]),
         all_edges_global_idx,
         all_edges_local_idx,
         True,  # is_all_edges
@@ -755,22 +770,15 @@ def _find_top_variants(
         # First pass: select at least (min_non_subset - 1) non-subset pruned variants
         # (subtract 1 because all-edges is separate and always included)
         pruned_min_non_subset = min_non_subset - 1
-        non_subset_circuits = []
+        non_subset_indices: list[int] = []
         non_subset_variants = []
 
         for score, global_idx, local_idx, is_all in top_candidates:
             if len(non_subset_variants) >= pruned_min_non_subset:
                 break
 
-            circuit = edge_variants[local_idx]
-
-            if not non_subset_circuits:
-                non_subset_circuits.append(circuit)
-                non_subset_variants.append((score, global_idx, local_idx, is_all))
-                continue
-
-            if is_non_subset(circuit, non_subset_circuits):
-                non_subset_circuits.append(circuit)
+            if not non_subset_indices or is_non_subset_idx(local_idx, non_subset_indices):
+                non_subset_indices.append(local_idx)
                 non_subset_variants.append((score, global_idx, local_idx, is_all))
 
         # Warn (but don't crash) if we couldn't find enough non-subset pruned variants
@@ -790,12 +798,10 @@ def _find_top_variants(
                     break
 
                 # Check if this circuit would bridge non-subset selections
-                candidate = edge_variants[local_idx]
-                superset_count = 0
-                for ns_circuit in non_subset_circuits:
-                    metrics = candidate.overlap_metrics(ns_circuit)
-                    if metrics["is_superset"]:
-                        superset_count += 1
+                cb = edge_bitmasks[local_idx]
+                superset_count = sum(
+                    1 for nsi in non_subset_indices if (cb & edge_bitmasks[nsi]) == edge_bitmasks[nsi]
+                )
 
                 # Only add if it's not a superset of multiple non-subset circuits
                 if superset_count <= 1:
@@ -844,6 +850,7 @@ def batch_evaluate_edge_variants(
     max_memory_gb: float = 16.0,
     min_edge_variations: int = 1,
     max_edge_variations: int = 1,
+    allow_bias_only: bool = False,
 ) -> list[tuple[int, list[EdgeVariantResult], EdgeVariantStats]]:
     """
     For each node pattern, enumerate edge variants and find the top N.
@@ -875,7 +882,9 @@ def batch_evaluate_edge_variants(
     variant_ranges = []  # (start, end) for each original circuit
 
     for orig_idx, base_circuit in enumerate(base_circuits):
-        edge_variants = enumerate_edge_variants(base_circuit)
+        edge_variants = enumerate_edge_variants(
+            base_circuit, allow_bias_only=allow_bias_only
+        )
         start = len(all_variants)
         for var_idx, variant in enumerate(edge_variants):
             all_variants.append((orig_idx, var_idx, variant))

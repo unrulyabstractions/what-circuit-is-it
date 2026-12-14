@@ -31,11 +31,17 @@ class SubcircuitMetrics(SchemaClass):
     bit_similarity: float
     best_similarity: float = 0.0
 
+    # Strict margin & mechanistic non-degeneracy checks
+    min_margin: float = 0.0
+    strict_perfect: bool = False
+    strongly_non_degenerate: bool | None = None
+
 
 @dataclass
 class GateMetrics(SchemaClass):
     test_acc: float
     subcircuit_metrics: list[SubcircuitMetrics] = field(default_factory=list)
+    contribution_equivalence_groups: list[list[int]] = field(default_factory=list)
 
 
 @dataclass

@@ -202,6 +202,13 @@ class CounterfactualSample(SchemaClass):
     # Actual output from FULL MODEL with intervention (patched activations)
     actual_output: float = 0.0  # model(x_base, intervention=patch)
 
+    # Continuous logit-level counterfactual recovery/disruption (clamped to [0, 1])
+    logit_score: float = 0.0
+    expected_clean_logit: float = 0.0
+    expected_corrupted_logit: float = 0.0
+    actual_logit: float = 0.0
+    patching_mode: str = "edge"
+
     # Did patching change output? (interpretation depends on experiment type)
     output_changed_to_corrupted: bool = False  # round(actual) == round(corrupted)
 

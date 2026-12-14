@@ -135,6 +135,30 @@ def get_args() -> Any:
         metavar="STD",
         help="Override training data noise std (e.g., 0.2 for Scenario A, 0.001 for Scenario B)",
     )
+    parser.add_argument(
+        "--pair-mode",
+        type=str,
+        default="asymmetric",
+        choices=["asymmetric", "asymmetric_rev", "swap_closed"],
+        help="Counterfactual pair construction: asymmetric (clean y=1, corrupt y=0), asymmetric_rev, or legacy swap_closed",
+    )
+    parser.add_argument(
+        "--cf-patch-mode",
+        type=str,
+        default="edge",
+        choices=["edge", "node"],
+        help="Counterfactual patching granularity: edge (distinguishes edge variants) or legacy node",
+    )
+    parser.add_argument(
+        "--allow-bias-only-edges",
+        action="store_true",
+        help="Include zero-indegree bias-only hidden neurons in edge mask enumeration",
+    )
+    parser.add_argument(
+        "--zero-disconnected-biases",
+        action="store_true",
+        help="Zero biases of hidden neurons whose incoming edges are all masked out",
+    )
     args = parser.parse_args()
 
     # args.spd_only should turn on args.spd
@@ -250,6 +274,11 @@ def rerun_pipeline(output_dir: Path, args: Any) -> bool:
             skip_observational=args.skip_observational,
             skip_interventional=args.skip_interventional,
             skip_counterfactual=args.skip_counterfactual,
+            counterfactual_pair_mode=args.pair_mode,
+            counterfactual_patching_mode=args.cf_patch_mode,
+            allow_bias_only_edges=args.allow_bias_only_edges,
+            zero_disconnected_biases=args.zero_disconnected_biases,
+            store_raw_samples=(args.viz > 0),
         )
         regenerate_from_models(
             run_dir=args.load_mlp,
@@ -313,10 +342,15 @@ def run_single_experiment(args: Any, output_dir: Path) -> None:
         device=args.device,
     )
 
-    # Apply skip flags to faithfulness config
+    # Apply faithfulness config flags
     cfg.base_trial.faithfulness_config.skip_observational = args.skip_observational
     cfg.base_trial.faithfulness_config.skip_interventional = args.skip_interventional
     cfg.base_trial.faithfulness_config.skip_counterfactual = args.skip_counterfactual
+    cfg.base_trial.faithfulness_config.counterfactual_pair_mode = args.pair_mode
+    cfg.base_trial.faithfulness_config.counterfactual_patching_mode = args.cf_patch_mode
+    cfg.base_trial.faithfulness_config.allow_bias_only_edges = args.allow_bias_only_edges
+    cfg.base_trial.faithfulness_config.zero_disconnected_biases = args.zero_disconnected_biases
+    cfg.base_trial.faithfulness_config.store_raw_samples = (args.viz > 0)
 
     # Override training noise (Scenario A: 0.2, Scenario B: 0.001)
     if args.train_noise is not None:
@@ -325,8 +359,8 @@ def run_single_experiment(args: Any, output_dir: Path) -> None:
     # Visualization config
     viz_config = VizConfig.from_int(args.viz)
 
-    # Determine execution mode based on trial count
-    trial_settings, _ = build_trial_settings(cfg, logger)
+    # Build trial settings ONCE and pass down (avoid duplicate data gen & circuit precompute)
+    trial_settings, master_data = build_trial_settings(cfg, logger)
     n_trials = len(trial_settings)
 
     use_iterative = n_trials > cfg.max_num_trials_in_monolith
@@ -342,6 +376,7 @@ def run_single_experiment(args: Any, output_dir: Path) -> None:
             spd=args.spd,
             viz_config=viz_config,
             spd_device=args.spd_device,
+            precomputed_setup=(trial_settings, master_data),
         )
     else:
         run_monolith(
@@ -351,6 +386,7 @@ def run_single_experiment(args: Any, output_dir: Path) -> None:
             spd=args.spd,
             viz_config=viz_config,
             spd_device=args.spd_device,
+            precomputed_setup=(trial_settings, master_data),
         )
 
 

@@ -131,25 +131,28 @@ def faithfulness_phase(
     config,
     device,
     parallel_config,
+    subcircuit_circuits=None,
 ):
     """Compute complete faithfulness metrics (observational + interventional + counterfactual).
 
-    For each subcircuit, computes:
-    - Observational: How well subcircuit matches gate model under perturbations
-    - Interventional: How well subcircuit matches under activation patching
-    - Counterfactual: 2x2 patching matrix (sufficiency, completeness, necessity, independence)
-
-    Args:
-        subcircuit_keys: List of keys identifying subcircuits. Can be:
-            - Integers (flat indices from make_subcircuit_idx)
-            - Tuples of (node_mask_idx, edge_variant_rank) for hierarchical structure
-        subcircuit_models: Dict mapping keys to subcircuit models
-        subcircuit_structures: Dict mapping keys to circuit structures
+    Precomputes the shared observational perturbation batch + full-model forward pass
+    ONCE per gate (eliminating O(K) redundant sample generation and gate_model passes).
     """
+    from src.analysis.observational import precompute_observational_batch
+
+    precomputed_obs = None
+    if not config.skip_observational and subcircuit_keys:
+        precomputed_obs = precompute_observational_batch(
+            full_model=gate_model,
+            n_samples_per_base=200,
+            device=device,
+            store_activations=getattr(config, "store_raw_samples", True),
+        )
 
     def compute_single_faithfulness(key):
         subcircuit_model = subcircuit_models[key]
         structure = subcircuit_structures[key]
+        circuit = subcircuit_circuits[key] if subcircuit_circuits is not None else None
         return calculate_faithfulness_metrics(
             x=x,
             y=y_gate,
@@ -160,6 +163,8 @@ def faithfulness_phase(
             counterfactual_pairs=counterfactual_pairs,
             config=config,
             device=device,
+            circuit=circuit,
+            precomputed_obs=precomputed_obs,
         )
 
     trace("faithfulness_phase starting", n_subcircuits=len(subcircuit_keys))

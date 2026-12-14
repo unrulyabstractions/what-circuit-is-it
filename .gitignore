@@ -206,6 +206,9 @@ temp/
 *.tmp
 *.temp
 
+# Ruff cache
+.ruff_cache/
+
 # External libraries (not tracked)
 external/
 out/

@@ -11,6 +11,7 @@ from dataclasses import asdict, fields, is_dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
+import numpy as np
 import torch
 
 
@@ -35,6 +36,14 @@ def filter_non_serializable(obj):
     elif isinstance(obj, set):
         # Convert sets to sorted lists for JSON serialization
         return sorted([filter_non_serializable(item) for item in obj])
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, np.bool_):
+        return bool(obj)
+    elif isinstance(obj, np.integer):
+        return int(obj)
+    elif isinstance(obj, np.floating):
+        return float(obj)
     elif isinstance(obj, torch.nn.Module):
         return None
     elif isinstance(obj, torch.Tensor):
@@ -65,6 +74,14 @@ def _qfloat(x: float, places: int = 8) -> float:
 
 def _canon(obj: Any, places: int = 8):
     """Canonicalize an object for deterministic hashing."""
+    if isinstance(obj, np.ndarray):
+        return _canon(obj.tolist(), places)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        obj = float(obj)
     if isinstance(obj, float):
         if math.isnan(obj):  # avoid NaN destabilizing hashes
             return "NaN"

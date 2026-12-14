@@ -45,9 +45,9 @@ def filter_subcircuits(
     4. Ensure at least min_non_subset subcircuits that are not subsets of each other
     5. If fewer than min pass threshold, include best non-passing ones
 
-    Note: Edge masks are not directly filtered here since circuits with
-    the same node pattern but different edges are functionally equivalent
-    for initial filtering. Edge exploration happens in a later stage.
+    Note: Edge masks are explored in a subsequent stage (`batch_evaluate_edge_variants`);
+    this stage filters all-edges node patterns first. Different edge masks on the same
+    node pattern are NOT functionally equivalent (cutting edges changes outputs).
 
     Args:
         constraints: Epsilon thresholds for filtering
