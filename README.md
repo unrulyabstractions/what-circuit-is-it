@@ -1,4 +1,4 @@
-# Identifiability Toy Study
+# What Circuit Is It?
 
 A research framework for studying mechanistic interpretability and circuit identifiability in neural networks using boolean logic gates as ground-truth circuits.
 
@@ -9,12 +9,12 @@ A research framework for studying mechanistic interpretability and circuit ident
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # Clone and setup
-git clone --recurse-submodules https://github.com/unrulyabstractions/identifiability-toy-study.git
-cd identifiability-toy-study
+git clone https://github.com/unrulyabstractions/what-circuit-is-it.git
+cd what-circuit-is-it
 uv sync
 
-# Run a quick experiment
-uv run python main.py --n-experiments 1 --epochs 100 --loss-target 0.1
+# Run a quick experiment (XOR only, no plots)
+uv run python main.py --test 0 --viz 0
 ```
 
 ## Running Experiments
@@ -25,19 +25,21 @@ uv run python main.py --help
 
 # Full experiment with multiple logic gates
 uv run python main.py \
-  --target-logic-gates AND OR XOR \
-  --n-experiments 5 \
+  --gates AND OR XOR \
+  --num-runs 2 \
   --epochs 1000 \
-  --size 3 4 5 \
-  --device mps
+  --viz 0
+
+# Regenerate plots for an existing run
+uv run python main.py --viz-only --run <name>
 ```
 
 ### Hardware Options
 
 ```bash
---device mps      # Apple Silicon Macs (default, fastest for M-series)
+--device cpu      # CPU (default)
 --device cuda:0   # NVIDIA GPUs / Google Colab
---device cpu      # CPU only (any system)
+--device mps      # Apple Silicon Macs
 ```
 
 ## Key Parameters
@@ -45,33 +47,35 @@ uv run python main.py \
 ### Model Configuration
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `--target-logic-gates` | Logic gates to learn: AND, OR, XOR, NAND, NOR, IMP, NIMP, MAJORITY, PARITY, FULL_ADDER, EXACT_2 | AND |
-| `--size` | Hidden layer sizes to test | 3 4 5 |
-| `--depth` | Number of hidden layers | 1 2 |
+| `--gates` | Logic gates to learn: NOT, ID, IMP, NIMP, XOR, AND, OR, NAND, NOR, MAJORITY, PARITY, FA_SUM, FA_CARRY | XOR |
+| `--width` | Hidden layer width | 3 |
+| `--depth` | Number of hidden layers | 2 |
+| `--activation` | Hidden activation: tanh, relu, leaky_relu, sigmoid | tanh |
 
 ### Training Configuration
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `--n-experiments` | Number of random seeds | 3 |
-| `--epochs` | Maximum training epochs | 5000 |
-| `--loss-target` | Target loss for convergence | 1e-4 |
-| `--learning-rate` | Learning rate | 0.03 |
-| `--batch-size` | Training batch size | 32 |
+| `--num-runs` | Number of random seeds | 1 |
+| `--epochs` | Maximum training epochs | 2000 |
+| `--lr` | Learning rate | 0.01 |
+| `--train-noise` | Standard deviation of the training input noise | 0.2 |
+| `--l1-lambda` | L1 weight penalty | off |
 
 ### Analysis Configuration
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `--epsilon` | Similarity threshold for identifiability | 0.1 |
-| `--n-noise-samples` | Samples for noise robustness | 100 |
-| `--n-ood-samples` | Samples for out-of-distribution | 50 |
-| `--n-interventions` | Interventions per patch | 5 |
+| `--pair-mode` | Counterfactual pairs: asymmetric, asymmetric_rev, swap_closed | asymmetric |
+| `--cf-patch-mode` | Counterfactual patching granularity: edge, node | edge |
+| `--max-exhaustive-edges` | Edge variant count above which greedy pruning replaces enumeration | 10000 |
+| `--only-observational`, `--only-interventional`, `--only-counterfactual` | Run a single faithfulness analysis | off |
+| `--spd` | Run the SPD decomposition analysis | off |
 
 ### Output Control
-| Parameter | Description |
-|-----------|-------------|
-| `--no-viz` | Skip generating visualizations |
-| `--no-spd-sweep` | Skip SPD parameter sweep |
-| `--verbose` | Show detailed training progress |
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `--viz` | Plots: 0 none, 1 summary, 2 top subcircuit, 3 top 5, 4 all | 4 |
+| `--rename` | Run directory name | `run_TIMESTAMP` |
+| `--debug` | Enable debugging | off |
 
 ## Understanding the Metrics
 
@@ -93,28 +97,29 @@ Measure what-if scenarios:
 - **Sufficiency**: Does the circuit alone produce correct outputs?
 
 ### Per-Gate Summary (summary.json)
-Each gate folder contains a `summary.json` with:
-- `subcircuit_indices`: Ranked list of best subcircuits by overall score
+Each gate folder contains a `summary.json` with the gate accuracy and a ranked list of `subcircuits`. Each entry has:
+- `node_pattern` and `subcircuit_idx`: Which subcircuit it is
 - `observational`: Score based on noise/OOD robustness
 - `interventional`: Score based on causal intervention effects
-- `counterfactual`: Score based on necessity/sufficiency
+- `counterfactual`: Score based on the counterfactual tests
+- `overall`: Combined score used for `rank`
 
 ## Output Structure
 
 ```
 runs/run_TIMESTAMP/
   summary.json              # Ranked results across all trials
+  summary_by_gate.json      # Results grouped by gate
   explanation.md            # How to read this folder
   config.json               # Experiment configuration
+  circuits.json             # All enumerated subcircuits
+  training_data/            # Train, validation and test tensors
+  analysis/                 # Cross-gate comparisons
+  profiling/                # Timing information
   subcircuits/
     summary.json            # Subcircuit rankings overview
     explanation.md          # How to read this folder
-    mask_idx_map.json       # Index mapping (node_mask_idx, edge_mask_idx)
-    circuit_diagrams/
-      ranked_node_masks/    # Diagrams sorted by ranking
-      structural_faithfulness/
-        summary.json        # Structural analysis
-        explanation.md
+    subcircuit_score_ranking.json
   trials/
     {trial_id}/
       summary.json          # Trial-level results
@@ -122,13 +127,22 @@ runs/run_TIMESTAMP/
       config.json           # Trial configuration
       metrics.json          # All computed metrics
       tensors.pt            # Saved activations/weights
+      all_gates/model.pt    # Trained MLP
+      {gate}/
+        summary.json        # Ranked subcircuits for this gate
+        observational/      # Rankings per observational metric
+        interventional/     # Rankings per interventional metric
+        counterfactual/     # Rankings per counterfactual metric
+        node{N}/            # Per-subcircuit faithfulness results
 ```
+
+Runs with `--viz` above 0 also write plots.
 
 ## Attribution
 
 This repository integrates code from:
 - [MI-identifiability](https://github.com/MelouxM/MI-identifiability) by Maxime Meloux
-- [spd](https://github.com/goodfire-ai/spd) by the Goodfire-AI team (git submodule)
+- [spd](https://github.com/goodfire-ai/spd) by the Goodfire-AI team (vendored in `submodules/spd`)
 
 External libraries (in `external/` folder, not tracked):
 - [circuit-stability](https://github.com/alansun17904/circuit-stability) by Alan Sun

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with this repository.
 
 ## Project Overview
 
-Identifiability Toy Study: A research framework for analyzing subcircuit faithfulness in neural networks trained on logic gates. Tests whether small subcircuits use the same computation as the full network or rely on shortcuts.
+What Circuit Is It: A research framework for analyzing subcircuit faithfulness in neural networks trained on logic gates. Tests whether small subcircuits use the same computation as the full network or rely on shortcuts.
 
 ## Development Commands
 
@@ -16,10 +16,11 @@ uv run main.py --viz-only --run <name>  # Re-run viz on existing run
 ```
 
 **Visualization levels:**
-- `--viz 0` (default): No PNGs, only JSON/TXT summaries
+- `--viz 0`: No PNGs, only JSON/TXT summaries
 - `--viz 1`: Summary plots only
 - `--viz 2`: + Top subcircuit per gate
 - `--viz 3`: + Top 5 subcircuits
+- `--viz 4` (default): All plots
 
 ## Architecture
 

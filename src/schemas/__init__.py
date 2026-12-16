@@ -1,4 +1,4 @@
-"""Schema classes for the identifiability toy study."""
+"""Schema classes for the What Circuit Is It study."""
 
 from src.auto_export import auto_export
 

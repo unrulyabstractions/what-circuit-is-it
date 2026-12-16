@@ -876,96 +876,6 @@ wheels = [
 ]
 
 [[package]]
-name = "identifiability-toy-study"
-version = "1.0.1"
-source = { editable = "." }
-dependencies = [
-    { name = "datasets" },
-    { name = "easydict" },
-    { name = "einops" },
-    { name = "faiss-cpu" },
-    { name = "jaxtyping" },
-    { name = "matplotlib" },
-    { name = "networkx" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "plotly" },
-    { name = "pydantic" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-    { name = "seaborn" },
-    { name = "spd" },
-    { name = "streamlit" },
-    { name = "torch" },
-    { name = "torchvision" },
-    { name = "tqdm" },
-    { name = "transformer-lens" },
-    { name = "transformers" },
-    { name = "wandb" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "black" },
-    { name = "flake8" },
-    { name = "ipykernel" },
-    { name = "ipywidgets" },
-    { name = "jupyterlab" },
-    { name = "mypy" },
-    { name = "nbstripout" },
-    { name = "ruff" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "black" },
-    { name = "mypy" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "black", marker = "extra == 'dev'" },
-    { name = "datasets" },
-    { name = "easydict" },
-    { name = "einops" },
-    { name = "faiss-cpu" },
-    { name = "flake8", marker = "extra == 'dev'" },
-    { name = "ipykernel", marker = "extra == 'dev'" },
-    { name = "ipywidgets", marker = "extra == 'dev'" },
-    { name = "jaxtyping" },
-    { name = "jupyterlab", marker = "extra == 'dev'" },
-    { name = "matplotlib", specifier = ">=3.9.0" },
-    { name = "mypy", marker = "extra == 'dev'" },
-    { name = "nbstripout", marker = "extra == 'dev'" },
-    { name = "networkx", specifier = "~=3.2.1" },
-    { name = "numpy", specifier = ">=2.0.0" },
-    { name = "pandas", specifier = ">=2.2.1" },
-    { name = "plotly" },
-    { name = "pydantic", specifier = ">=2.0.0" },
-    { name = "ruff", marker = "extra == 'dev'" },
-    { name = "scikit-learn" },
-    { name = "scipy", specifier = ">=1.14.1" },
-    { name = "seaborn" },
-    { name = "spd", editable = "submodules/spd" },
-    { name = "streamlit" },
-    { name = "torch", specifier = ">=2.6" },
-    { name = "torchvision", specifier = ">=0.23,<0.24" },
-    { name = "tqdm", specifier = ">=4.66.5" },
-    { name = "transformer-lens" },
-    { name = "transformers" },
-    { name = "wandb" },
-]
-provides-extras = ["dev"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "black", specifier = ">=25.1.0" },
-    { name = "mypy", specifier = ">=1.17.1" },
-    { name = "ruff", specifier = ">=0.12.12" },
-]
-
-[[package]]
 name = "idna"
 version = "3.10"
 source = { registry = "https://pypi.org/simple" }
@@ -3435,6 +3345,96 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e6/30/fba0d96b4b5fbf5948ed3f4681f7da2f9f64512e1d303f94b4cc174c24a5/websocket_client-1.8.0.tar.gz", hash = "sha256:3239df9f44da632f96012472805d40a23281a991027ce11d2f45a6f24ac4c3da", size = 54648, upload-time = "2024-04-23T22:16:16.976Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5a/84/44687a29792a70e111c5c477230a72c4b957d88d16141199bf9acb7537a3/websocket_client-1.8.0-py3-none-any.whl", hash = "sha256:17b44cc997f5c498e809b22cdf2d9c7a9e71c02c8cc2b6c56e7c2d1239bfa526", size = 58826, upload-time = "2024-04-23T22:16:14.422Z" },
+]
+
+[[package]]
+name = "what-circuit-is-it"
+version = "1.0.1"
+source = { editable = "." }
+dependencies = [
+    { name = "datasets" },
+    { name = "easydict" },
+    { name = "einops" },
+    { name = "faiss-cpu" },
+    { name = "jaxtyping" },
+    { name = "matplotlib" },
+    { name = "networkx" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "plotly" },
+    { name = "pydantic" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "seaborn" },
+    { name = "spd" },
+    { name = "streamlit" },
+    { name = "torch" },
+    { name = "torchvision" },
+    { name = "tqdm" },
+    { name = "transformer-lens" },
+    { name = "transformers" },
+    { name = "wandb" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "black" },
+    { name = "flake8" },
+    { name = "ipykernel" },
+    { name = "ipywidgets" },
+    { name = "jupyterlab" },
+    { name = "mypy" },
+    { name = "nbstripout" },
+    { name = "ruff" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "black" },
+    { name = "mypy" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "black", marker = "extra == 'dev'" },
+    { name = "datasets" },
+    { name = "easydict" },
+    { name = "einops" },
+    { name = "faiss-cpu" },
+    { name = "flake8", marker = "extra == 'dev'" },
+    { name = "ipykernel", marker = "extra == 'dev'" },
+    { name = "ipywidgets", marker = "extra == 'dev'" },
+    { name = "jaxtyping" },
+    { name = "jupyterlab", marker = "extra == 'dev'" },
+    { name = "matplotlib", specifier = ">=3.9.0" },
+    { name = "mypy", marker = "extra == 'dev'" },
+    { name = "nbstripout", marker = "extra == 'dev'" },
+    { name = "networkx", specifier = "~=3.2.1" },
+    { name = "numpy", specifier = ">=2.0.0" },
+    { name = "pandas", specifier = ">=2.2.1" },
+    { name = "plotly" },
+    { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "ruff", marker = "extra == 'dev'" },
+    { name = "scikit-learn" },
+    { name = "scipy", specifier = ">=1.14.1" },
+    { name = "seaborn" },
+    { name = "spd", editable = "submodules/spd" },
+    { name = "streamlit" },
+    { name = "torch", specifier = ">=2.6" },
+    { name = "torchvision", specifier = ">=0.23,<0.24" },
+    { name = "tqdm", specifier = ">=4.66.5" },
+    { name = "transformer-lens" },
+    { name = "transformers" },
+    { name = "wandb" },
+]
+provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "black", specifier = ">=25.1.0" },
+    { name = "mypy", specifier = ">=1.17.1" },
+    { name = "ruff", specifier = ">=0.12.12" },
 ]
 
 [[package]]
