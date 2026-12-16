@@ -154,3 +154,8 @@ Running log of output verification. Every entry: WHAT, HOW verified, RESULT
 - **Highlighted Old vs. New PDFs, Markdowns & 300-DPI Figures (`paper/`)**:
   - `paper/figures_old/` (5 original figures) & `paper/figures_new/` (6 new 300-DPI figures, all visually inspected & polished).
   - `paper/old_which_circuit_paper.{pdf,md}` (4 pp.), `paper/old_lesswrong_sequence.{pdf,md}` (3 pp.), `paper/new_which_circuit_paper.{pdf,md}` (9 pp.), `paper/new_lesswrong_sequence.{pdf,md}` (5 pp.). All four PDFs compiled cleanly with `lualatex` (**0 errors, 0 warnings, 0 overfull hboxes**) and visually verified via rendered PNGs. RESULT: VERIFIED.
+
+## 2026-12-16: rename to what-circuit-is-it and publish
+- **GitHub repo `unrulyabstractions/what-circuit-is-it`**: compared local HEAD with `git ls-remote` (`09364c1`), and loaded the page without a login (HTTP 200). RESULT: VERIFIED.
+- **README quick start**: cloned anonymously, ran `uv sync` and `main.py --test 0 --viz 0`, and opened the XOR `summary.json`. It failed at first on Python 3.14 (no torch 2.8.0 wheel) and passed after `.python-version` was tracked. RESULT: VERIFIED on macOS only.
+- **README multi-gate example and `--viz-only`**: both exited 0, and their output files were listed. The PNGs were counted (74) but not viewed. RESULT: commands VERIFIED, plot content UNVERIFIED.
